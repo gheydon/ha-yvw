@@ -22,9 +22,10 @@ from .const import (
 )
 from .context_store import ContextStore
 from .coordinator import YvwConfigEntry, YvwCoordinator
-from .exceptions import YvwAuthError, YvwError
+from .migrate import async_rekey_on_account
 from .probe import ProbeStore
 from .schedule_store import ScheduleStore
+from .statistics import statistic_id_in
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -64,9 +65,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool:
     if portal_tz is None:  # pragma: no cover - the tz database always has this
         raise RuntimeError(f"Unknown timezone {PORTAL_TIMEZONE}")
 
-    api = YvwApi(client, portal_tz)
-    meter_serial = await _async_current_meter_serial(hass, entry, api)
-
     probe = ProbeStore(hass)
     await probe.async_load()
 
@@ -76,14 +74,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool:
     coordinator = YvwCoordinator(
         hass,
         entry,
-        api,
+        YvwApi(client, portal_tz),
         account_id=entry.data[CONF_ACCOUNT_ID],
-        meter_serial=meter_serial,
+        meter_serial=entry.data[CONF_METER_SERIAL],
         address=entry.data[CONF_ADDRESS],
         portal_tz=portal_tz,
         probe=probe,
         schedule=schedule,
         signed_in_at=dt_util.parse_datetime(entry.data.get(CONF_SIGNED_IN_AT) or ""),
+        statistic_id=statistic_id_in(entry.data),
     )
 
     await coordinator.async_config_entry_first_refresh()
@@ -99,41 +98,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool:
     return True
 
 
-async def _async_current_meter_serial(
-    hass: HomeAssistant, entry: YvwConfigEntry, api: YvwApi
-) -> str:
-    """Return the serial of the meter the account currently has.
+async def async_migrate_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool:
+    """Bring an older config entry up to date.
 
-    The serial kept at setup is only a starting point. When Yarra Valley Water
-    replaces a meter (a digital meter going in for a mechanical one, say) the
-    account gets a new serial, and the portal answers every usage request for
-    the old one with "Not available" from then on, however the window is cut.
-    So the account is asked each time the entry is set up, and a change is
-    followed and written back to the entry.
-
-    If the portal cannot be reached the kept serial is used; the first refresh
-    will report the outage in the usual way.
+    Runs before setup, which is what makes it the right place to re-key the
+    registries: the entities are rebuilt from the entry as soon as the platform
+    loads, so anything renamed afterwards would already have been duplicated.
     """
-    kept: str = entry.data[CONF_METER_SERIAL]
-    try:
-        site = await api.async_get_account(entry.data[CONF_ACCOUNT_ID])
-    except YvwAuthError:
-        raise
-    except YvwError as err:
-        _LOGGER.debug("Could not check the meter serial with the portal (%s); using %s", err, kept)
-        return kept
-    if not site.meter_serial or site.meter_serial == kept:
-        return kept
-    _LOGGER.warning(
-        "The meter on account %s is now %s (was %s); following the new meter",
-        entry.data[CONF_ACCOUNT_ID],
-        site.meter_serial,
-        kept,
-    )
-    hass.config_entries.async_update_entry(
-        entry, data={**entry.data, CONF_METER_SERIAL: site.meter_serial}
-    )
-    return site.meter_serial
+    if entry.version > 2:
+        # Written by a newer release and then downgraded. Home Assistant calls
+        # this for a version it has never seen, and nothing here knows what
+        # that version changed, so the entry is refused rather than guessed at.
+        return False
+
+    if entry.version < 2:
+        await async_rekey_on_account(hass, entry)
+        hass.config_entries.async_update_entry(entry, version=2)
+    return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool:
@@ -142,7 +123,18 @@ async def async_unload_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool
 
 
 async def _async_reload_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> None:
-    """Reload when the options change, so a new interval takes effect."""
+    """Reload when the options change, so a new interval takes effect.
+
+    Only the options. Home Assistant calls this for any change to the entry,
+    and the entry's data changes while the integration is running: a meter
+    being replaced is written back the moment it is noticed, from inside the
+    poll that noticed it. Reloading for that would unload the coordinator in
+    the middle of its own refresh and throw away the readings it had just gone
+    and fetched.
+    """
+    coordinator = getattr(entry, "runtime_data", None)
+    if coordinator is not None and dict(entry.options) == coordinator.loaded_options:
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 

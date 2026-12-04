@@ -37,6 +37,7 @@ SID = "a-live-session-value"
 
 async def _setup(hass: HomeAssistant, options: dict | None = None) -> MockConfigEntry:
     entry = MockConfigEntry(
+        version=2,
         domain=DOMAIN,
         unique_id="1234567890",
         options=options or {},

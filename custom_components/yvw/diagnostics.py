@@ -30,6 +30,7 @@ from .const import (
     CONF_INCLUDE_SESSION,
     CONF_METER_SERIAL,
     CONF_SID,
+    CONF_STATISTIC_ID,
     DEFAULT_INCLUDE_SESSION,
 )
 from .coordinator import YvwConfigEntry
@@ -43,6 +44,9 @@ TO_REDACT = {
     CONF_ACCOUNT_ID,
     CONF_ADDRESS,
     CONF_METER_SERIAL,
+    # Built from the meter serial on an entry old enough to have one, so
+    # publishing it would publish the serial the rest of this list hides.
+    CONF_STATISTIC_ID,
     "accountId",
     "accountNumber",
     "address",

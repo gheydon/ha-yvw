@@ -62,9 +62,12 @@ class StubApi:
         error=None,
         meter_serial: str = METER,
         readings_by_meter: dict[str, list[UsageReading]] | None = None,
+        account_error=None,
     ) -> None:
         self.readings = readings or []
         self.error = error
+        self.account_error = account_error
+        self.accounts_asked = 0
         self.pings = 0
         self.windows: list[tuple] = []
         self.meter_serial = meter_serial
@@ -81,6 +84,9 @@ class StubApi:
         return self.readings
 
     async def async_get_account(self, account_id: str) -> AccountInfo:
+        self.accounts_asked += 1
+        if self.account_error:
+            raise self.account_error
         return AccountInfo(
             account_id=account_id, address=ADDRESS, meter_serial=self.meter_serial, has_usage=True
         )
@@ -96,6 +102,7 @@ def build_coordinator(
     hass: HomeAssistant, api: StubApi, options: dict | None = None
 ) -> YvwCoordinator:
     entry = MockConfigEntry(
+        version=2,
         domain=DOMAIN,
         data={
             CONF_SID: "session",
@@ -141,7 +148,9 @@ async def test_new_readings_fire_an_event(recorder_mock: Recorder, hass: HomeAss
     assert data["count"] == 3
     assert data["litres"] == 30
     assert data["meter_serial"] == METER
-    assert data["statistic_id"] == f"{DOMAIN}:water_consumption_yaw0000001"
+    # Named for the account, so that replacing the meter does not start a
+    # second series the dashboard knows nothing about.
+    assert data["statistic_id"] == f"{DOMAIN}:water_consumption_{ACCOUNT}"
     assert data["first_hour"] == "2026-08-20T00:00:00+10:00"
     assert data["last_hour"] == "2026-08-20T02:00:00+10:00"
 
@@ -1489,3 +1498,79 @@ async def test_an_empty_poll_with_the_same_meter_stays_empty(
     assert api.meters_asked == [METER]
     assert coordinator.meter_serial == METER
     assert coordinator.data.latest is None
+
+
+async def test_a_lapsed_session_found_while_checking_the_meter_asks_for_a_sign_in(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """The reauthentication prompt is the one recovery path that cannot be swallowed.
+
+    An empty window sends the coordinator to ask which meter the account has,
+    and that request can be the one that discovers the session is gone. Treated
+    as a failed meter check it would surface as "no readings" and nobody would
+    ever be asked to sign in again.
+    """
+    api = StubApi(account_error=YvwAuthError("session expired"))
+    coordinator = build_coordinator(hass, api)
+    fired: list[Event] = []
+    hass.bus.async_listen(EVENT_AUTH_FAILED, fired.append)
+
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+    await hass.async_block_till_done()
+
+    assert api.accounts_asked == 1
+    assert len(fired) == 1
+    assert coordinator.session_active is False
+
+
+async def test_an_unreachable_portal_while_checking_the_meter_leaves_the_window_empty(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Not being able to ask is not evidence the meter changed, nor a reason to fail.
+
+    The readings themselves arrived, so the poll succeeded; only the extra
+    question did not. Raising here would take every entity unavailable over a
+    second request that was never needed.
+    """
+    api = StubApi(account_error=YvwError("the portal is down"))
+    coordinator = build_coordinator(hass, api)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert api.accounts_asked == 1
+    assert coordinator.last_update_success is True
+    assert coordinator.meter_serial == METER
+    assert coordinator.data.latest is None
+
+
+async def test_a_meter_that_changed_but_still_has_nothing_is_not_an_error(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """A new meter with no readings yet is followed, and reports nothing for now."""
+    api = StubApi(meter_serial="YAW0000002")
+    coordinator = build_coordinator(hass, api)
+
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert api.meters_asked == [METER, "YAW0000002"]
+    assert coordinator.meter_serial == "YAW0000002"
+    assert coordinator.last_update_success is True
+    assert coordinator.data.latest is None
+
+
+async def test_the_account_is_only_asked_when_the_window_comes_back_empty(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """A poll that found readings must not cost a second request."""
+    api = StubApi(hourly(3))
+    coordinator = build_coordinator(hass, api)
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+    await hass.async_block_till_done()
+
+    assert api.accounts_asked == 0
+    assert api.meters_asked == [METER]

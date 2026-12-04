@@ -98,7 +98,11 @@ STEP_MFA_SCHEMA = vol.Schema(
 class YvwConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle the Yarra Valley Water config flow."""
 
-    VERSION = 1
+    # 2: the entities and the device are named for the account rather than
+    # the meter on it, so that a meter being replaced does not orphan them,
+    # and the statistics series an older entry already has is written into it
+    # so that it cannot drift either. See migrate.py.
+    VERSION = 2
 
     @staticmethod
     @callback

@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping
 from datetime import datetime, timedelta
+from typing import Any
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import (
@@ -30,26 +32,52 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util.unit_conversion import VolumeConverter
 
 from .api import UsageReading
-from .const import DOMAIN, MAX_HISTORY_DAYS
+from .const import (
+    CONF_ACCOUNT_ID,
+    CONF_STATISTIC_ID,
+    DOMAIN,
+    MAX_HISTORY_DAYS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 _UNSAFE_ID_CHARS = re.compile(r"[^a-z0-9_]")
 
 
-def statistic_id_for(meter_serial: str) -> str:
-    """Return the external statistic id used for a meter."""
-    slug = _UNSAFE_ID_CHARS.sub("_", meter_serial.lower())
+def statistic_id_for(identifier: str) -> str:
+    """Return the external statistic id an identifier gives.
+
+    The identifier is the account's, for anything new. The series is a record
+    of water used at a property, which continues across the meter being
+    replaced, and a swap must not start a second one: the sum is cumulative, so
+    a new series would begin again at zero and the Water dashboard would have
+    to be pointed somewhere else to see it.
+
+    It still takes whatever it is given, because the migration needs it to work
+    out the name an older entry was using when the serial was the identifier.
+    """
+    slug = _UNSAFE_ID_CHARS.sub("_", identifier.lower())
     return f"{DOMAIN}:water_consumption_{slug}"
 
 
-def _metadata(meter_serial: str, address: str) -> StatisticMetaData:
+def statistic_id_in(data: Mapping[str, Any]) -> str:
+    """Return the series an entry records to.
+
+    Normally the account's, which is what a new entry gets. An entry set up
+    before identity moved off the meter serial names the series it has been
+    writing to all along, and that is used instead so its history continues
+    where it is.
+    """
+    return data.get(CONF_STATISTIC_ID) or statistic_id_for(data[CONF_ACCOUNT_ID])
+
+
+def _metadata(statistic_id: str, address: str) -> StatisticMetaData:
     return StatisticMetaData(
         mean_type=StatisticMeanType.NONE,
         has_sum=True,
         name=f"{address} water consumption",
         source=DOMAIN,
-        statistic_id=statistic_id_for(meter_serial),
+        statistic_id=statistic_id,
         unit_class=VolumeConverter.UNIT_CLASS,
         unit_of_measurement=UnitOfVolume.LITERS,
     )
@@ -57,7 +85,7 @@ def _metadata(meter_serial: str, address: str) -> StatisticMetaData:
 
 async def async_insert_statistics(
     hass: HomeAssistant,
-    meter_serial: str,
+    statistic_id: str,
     address: str,
     readings: list[UsageReading],
 ) -> list[UsageReading]:
@@ -75,8 +103,6 @@ async def async_insert_statistics(
     """
     if not readings:
         return []
-
-    statistic_id = statistic_id_for(meter_serial)
 
     last_stats = await get_instance(hass).async_add_executor_job(
         get_last_statistics, hass, 1, statistic_id, True, {"sum"}
@@ -120,7 +146,7 @@ async def async_insert_statistics(
         statistic_id,
         statistics[-1]["start"],
     )
-    async_add_external_statistics(hass, _metadata(meter_serial, address), statistics)
+    async_add_external_statistics(hass, _metadata(statistic_id, address), statistics)
     return added
 
 

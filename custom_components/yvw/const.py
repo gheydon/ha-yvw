@@ -88,6 +88,17 @@ CONF_ACCOUNT_ID = "account_id"
 CONF_METER_SERIAL = "meter_serial"
 CONF_ADDRESS = "address"
 
+# The external statistics series this entry writes to, where it is not the one
+# the account id gives. Only older entries carry it: they were recording
+# against a name built from the meter serial before identity moved to the
+# account, and that name is kept rather than moved. Home Assistant will only
+# rename a statistics series it owns itself, so moving an external one means
+# copying every hour across and deleting the original — and a water history
+# that has been accruing for years is not worth risking to tidy up a name
+# nobody reads. Writing it down here is what stops it drifting again when the
+# meter is next replaced.
+CONF_STATISTIC_ID = "statistic_id"
+
 # When the user last signed in, so the session sensor can say how old the
 # session is rather than only when it was last touched.
 CONF_SIGNED_IN_AT = "signed_in_at"
