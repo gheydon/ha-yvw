@@ -14,7 +14,7 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
 
-from custom_components.yvw.api import UsageReading
+from custom_components.yvw.api import AccountInfo, UsageReading
 from custom_components.yvw.const import (
     CONF_ACCOUNT_ID,
     CONF_ADDRESS,
@@ -31,7 +31,11 @@ ADDRESS = "1 Example St, Suburb, Vic, 3000"
 
 
 def entry(**kwargs) -> MockConfigEntry:
+    # Version 2 is a current entry: one set up since identity moved onto
+    # the account. Entries left at version 1 are migrated, which
+    # tests/test_migrate.py covers.
     return MockConfigEntry(
+        version=2,
         domain=DOMAIN,
         title=ADDRESS,
         unique_id=ACCOUNT,
@@ -56,6 +60,9 @@ def readings() -> list[UsageReading]:
 async def _setup(hass: HomeAssistant, config_entry: MockConfigEntry) -> AsyncMock:
     config_entry.add_to_hass(hass)
     api = AsyncMock()
+    api.async_get_account.return_value = AccountInfo(
+        account_id=ACCOUNT, address=ADDRESS, meter_serial=METER, has_usage=True
+    )
     api.async_get_hourly_usage.return_value = readings()
     api.async_ping.return_value = None
     with (
@@ -102,12 +109,12 @@ async def test_setup_records_the_history(
         hass,
         dt_util.utc_from_timestamp(0),
         None,
-        {f"{DOMAIN}:water_consumption_yaw0000001"},
+        {f"{DOMAIN}:water_consumption_{ACCOUNT}"},
         "hour",
         None,
         {"state", "sum"},
     )
-    rows = stats[f"{DOMAIN}:water_consumption_yaw0000001"]
+    rows = stats[f"{DOMAIN}:water_consumption_{ACCOUNT}"]
     assert len(rows) == 24
     assert rows[-1]["sum"] == 300
 
@@ -156,3 +163,59 @@ async def test_removing_an_entry_forgets_its_measurement(
     fresh = ProbeStore(hass)
     await fresh.async_load()
     assert fresh.get(config_entry.entry_id).survived_minutes == 0
+
+
+async def test_following_a_replaced_meter_does_not_reload_the_entry(
+    recorder_mock: Recorder, hass: HomeAssistant, custom_integration
+) -> None:
+    """The serial is written back from inside the poll that found it.
+
+    Home Assistant calls the entry's update listener for any change to the
+    entry, data included, so a listener that reloads unconditionally would
+    unload the coordinator in the middle of its own refresh and throw away the
+    readings it had just gone and fetched. A swap found on a later poll is the
+    case that matters: during the first one the listener is not attached yet.
+    """
+    config_entry = entry()
+    api = await _setup(hass, config_entry)
+    assert config_entry.data[CONF_METER_SERIAL] == METER
+
+    # The meter is replaced while the integration is running: the old serial
+    # stops being served and the account starts naming a new one.
+    api.async_get_account.return_value = AccountInfo(
+        account_id=ACCOUNT, address=ADDRESS, meter_serial="YAW0000002", has_usage=True
+    )
+    api.async_get_hourly_usage.return_value = None
+    api.async_get_hourly_usage.side_effect = lambda _account, meter, _start, _end: (
+        readings() if meter == "YAW0000002" else []
+    )
+
+    with patch.object(
+        hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
+    ) as reload:
+        await config_entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+        await async_wait_recording_done(hass)
+
+    assert config_entry.data[CONF_METER_SERIAL] == "YAW0000002"
+    assert config_entry.state is ConfigEntryState.LOADED
+    assert config_entry.runtime_data.last_update_success is True
+    reload.assert_not_called()
+
+
+async def test_changing_an_option_still_reloads(
+    recorder_mock: Recorder, hass: HomeAssistant, custom_integration
+) -> None:
+    """Which is what the update listener is there for."""
+    config_entry = entry()
+    await _setup(hass, config_entry)
+
+    with patch.object(
+        hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
+    ) as reload:
+        hass.config_entries.async_update_entry(
+            config_entry, options={CONF_KEEPALIVE_MINUTES: 90}
+        )
+        await hass.async_block_till_done()
+
+    reload.assert_called_once()

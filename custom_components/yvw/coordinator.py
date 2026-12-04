@@ -25,6 +25,7 @@ from .const import (
     CONF_CATCHUP_FROM_HOUR,
     CONF_CATCHUP_HOURS,
     CONF_KEEPALIVE_MINUTES,
+    CONF_METER_SERIAL,
     CONF_PROBE_ENABLED,
     CONF_PROBE_STEP_MINUTES,
     DEFAULT_ADAPTIVE_START,
@@ -96,6 +97,7 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
         probe: ProbeStore,
         signed_in_at: datetime | None = None,
         schedule: ScheduleStore | None = None,
+        statistic_id: str | None = None,
     ) -> None:
         """Initialise the coordinator."""
         super().__init__(
@@ -106,9 +108,17 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
             update_interval=UPDATE_INTERVAL,
         )
         self.api = api
+        # The options this coordinator was built from, so that a later change
+        # to the entry can be told apart from a change to the settings. Only
+        # the latter is worth a reload.
+        self.loaded_options = dict(config_entry.options)
         self.account_id = account_id
         self.meter_serial = meter_serial
         self.address = address
+        # Told to the coordinator rather than worked out here, because an entry
+        # that predates identity moving onto the account keeps the series it
+        # has been writing to. Left unsaid it is the account's own.
+        self.statistic_id = statistic_id or statistic_id_for(account_id)
         self._portal_tz = portal_tz
         self._probe = probe
         self._signed_in_at = signed_in_at
@@ -583,6 +593,8 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
             readings = await self.api.async_get_hourly_usage(
                 self.account_id, self.meter_serial, start_date, yesterday
             )
+            if not readings:
+                readings = await self._async_follow_a_replaced_meter(start_date, yesterday)
         except YvwAuthError as err:
             _LOGGER.warning(
                 "The Yarra Valley Water session expired after %s; re-authentication is needed",
@@ -601,7 +613,7 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
         self._last_contact = dt_util.utcnow()
         self.async_start_keepalive()
 
-        added = await async_insert_statistics(self.hass, self.meter_serial, self.address, readings)
+        added = await async_insert_statistics(self.hass, self.statistic_id, self.address, readings)
         if added:
             _LOGGER.debug("Recorded %s new hourly readings for %s", len(added), self.meter_serial)
             self._async_fire_new_readings(added)
@@ -620,6 +632,64 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
             self.update_interval,
         )
         return data
+
+    async def _async_follow_a_replaced_meter(
+        self, start_date: date, end_date: date
+    ) -> list[UsageReading]:
+        """Re-fetch with the account's current meter if ours has been replaced.
+
+        Yarra Valley Water replaces meters, and the account then has a
+        different serial. The portal answers every usage request for the old
+        one with "Not available" from then on, however the window is cut, so
+        the integration would poll a meter that no longer exists forever while
+        the portal's own site shows the readings.
+
+        An empty window is the signature of that, and a narrow one: the window
+        asked for is the whole thirty days the portal will serve, so nothing in
+        it means nothing in a month, which no working meter produces. Only then
+        is the account asked which meter it has now, and only a different
+        answer is acted on. Anything else leaves the empty window alone — a
+        poll finding nothing is a normal thing to happen on its own.
+
+        What comes back is adopted for this coordinator and written to the
+        entry, so a swap heals without waiting for a restart. Nothing else
+        moves with it: the entities, the device and the statistics are all
+        named for the account, which is the same account it always was. The
+        one thing left stale is the serial shown on the device page, which is
+        read when the entities are built and so is right again after the next
+        restart.
+        """
+        try:
+            site = await self.api.async_get_account(self.account_id)
+        except YvwAuthError:
+            # The session has lapsed, which says nothing about the meter.
+            # Left to the caller, where it becomes a sign-in prompt — without
+            # this the one recovery path the integration cannot do without
+            # would be swallowed as a failed meter check.
+            raise
+        except YvwError as err:
+            # Not being able to ask is not evidence either way, so the window
+            # stays as empty as it was before the check.
+            _LOGGER.debug("Could not check which meter the account has: %s", err)
+            return []
+
+        if not site.meter_serial or site.meter_serial == self.meter_serial:
+            return []
+
+        _LOGGER.warning(
+            "The meter on account %s is now %s (was %s); following the new meter",
+            self.account_id,
+            site.meter_serial,
+            self.meter_serial,
+        )
+        self.meter_serial = site.meter_serial
+        self.hass.config_entries.async_update_entry(
+            self.config_entry,
+            data={**self.config_entry.data, CONF_METER_SERIAL: site.meter_serial},
+        )
+        return await self.api.async_get_hourly_usage(
+            self.account_id, self.meter_serial, start_date, end_date
+        )
 
     async def _async_learn_from(self, data: YvwData) -> None:
         """Move tomorrow's start based on how long today's readings took.
@@ -798,7 +868,7 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
                 "account_id": self.account_id,
                 "meter_serial": self.meter_serial,
                 "address": self.address,
-                "statistic_id": statistic_id_for(self.meter_serial),
+                "statistic_id": self.statistic_id,
                 "count": len(added),
                 "litres": round(sum(reading.litres for reading in added), 3),
                 "first_hour": added[0].start.isoformat(),

@@ -22,8 +22,10 @@ from .const import (
 )
 from .context_store import ContextStore
 from .coordinator import YvwConfigEntry, YvwCoordinator
+from .migrate import async_rekey_on_account
 from .probe import ProbeStore
 from .schedule_store import ScheduleStore
+from .statistics import statistic_id_in
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -80,6 +82,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool:
         probe=probe,
         schedule=schedule,
         signed_in_at=dt_util.parse_datetime(entry.data.get(CONF_SIGNED_IN_AT) or ""),
+        statistic_id=statistic_id_in(entry.data),
     )
 
     await coordinator.async_config_entry_first_refresh()
@@ -95,13 +98,43 @@ async def async_setup_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool:
     return True
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool:
+    """Bring an older config entry up to date.
+
+    Runs before setup, which is what makes it the right place to re-key the
+    registries: the entities are rebuilt from the entry as soon as the platform
+    loads, so anything renamed afterwards would already have been duplicated.
+    """
+    if entry.version > 2:
+        # Written by a newer release and then downgraded. Home Assistant calls
+        # this for a version it has never seen, and nothing here knows what
+        # that version changed, so the entry is refused rather than guessed at.
+        return False
+
+    if entry.version < 2:
+        await async_rekey_on_account(hass, entry)
+        hass.config_entries.async_update_entry(entry, version=2)
+    return True
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool:
     """Unload a Yarra Valley Water config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def _async_reload_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> None:
-    """Reload when the options change, so a new interval takes effect."""
+    """Reload when the options change, so a new interval takes effect.
+
+    Only the options. Home Assistant calls this for any change to the entry,
+    and the entry's data changes while the integration is running: a meter
+    being replaced is written back the moment it is noticed, from inside the
+    poll that noticed it. Reloading for that would unload the coordinator in
+    the middle of its own refresh and throw away the readings it had just gone
+    and fetched.
+    """
+    coordinator = getattr(entry, "runtime_data", None)
+    if coordinator is not None and dict(entry.options) == coordinator.loaded_options:
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 

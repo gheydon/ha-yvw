@@ -99,6 +99,9 @@ cookies        the rest of the cookies signing in established
 account_id     your water account number
 meter_serial   your meter's serial number
 address        the property address, used to name the device
+signed_in_at   when you last signed in, so the session's age can be reported
+statistic_id   which statistics series to record to, on installs old enough
+               to have been recording before it was named after the account
 ```
 
 The session id alone is not enough: Salesforce pairs it with others set during
@@ -451,6 +454,33 @@ gap that killed it:
 
 If yours expires at a suspiciously round age, that is worth
 [telling me about](#do-say-hello).
+
+## If your meter is replaced
+
+Yarra Valley Water swaps meters — a digital one going in for a mechanical one,
+or a failed unit being changed out — and the account is given a new serial when
+they do. Nothing is required of you when it happens.
+
+The portal stops serving the old serial the moment it leaves the account. It
+does not say so: it answers every request for it with "not available", however
+the window is cut, so the readings simply stop while the portal's own site goes
+on showing them.
+
+So an empty window is treated as a question rather than an answer. Every poll
+asks for the whole 30 days the portal will serve, and nothing at all across a
+month is not something a working meter produces — so before accepting it, the
+integration asks the account which meter it has now. A different answer is
+followed, written down, and polled immediately, which is why a swap heals
+without a restart. The same answer means it really was a quiet window, and it is
+left alone.
+
+Your sensors, your device and your history all stay as they are. They are named
+after the account, not the meter, so nothing that refers to them has to change:
+the Water dashboard keeps its source, cards keep their entities, and the running
+total carries on across the swap rather than starting again from zero.
+
+You will find a line in the log saying which serial it moved to, in case you
+want to confirm it against a letter from them.
 
 ## Limits worth knowing
 

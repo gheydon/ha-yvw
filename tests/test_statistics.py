@@ -19,11 +19,17 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
 )
 
 from custom_components.yvw.api import UsageReading
-from custom_components.yvw.const import MAX_HISTORY_DAYS
-from custom_components.yvw.statistics import async_insert_statistics, statistic_id_for
+from custom_components.yvw.const import CONF_ACCOUNT_ID, CONF_STATISTIC_ID, MAX_HISTORY_DAYS
+from custom_components.yvw.statistics import (
+    async_insert_statistics,
+    statistic_id_for,
+    statistic_id_in,
+)
 
 MELBOURNE = ZoneInfo("Australia/Melbourne")
+ACCOUNT = "1234567890"
 METER = "YAW0000001"
+SERIES = f"yvw:water_consumption_{ACCOUNT}"
 ADDRESS = "1 Example St, Suburb, Vic, 3000"
 
 
@@ -49,9 +55,16 @@ async def _stored(hass: HomeAssistant, statistic_id: str) -> list[dict]:
     return stats.get(statistic_id, [])
 
 
-def test_statistic_id_is_derived_from_the_meter() -> None:
+def test_statistic_id_is_derived_from_the_account() -> None:
     """External statistic ids must be lower case and free of punctuation."""
-    assert statistic_id_for("YAW-000/001") == "yvw:water_consumption_yaw_000_001"
+    assert statistic_id_for("1234-567/890") == "yvw:water_consumption_1234_567_890"
+
+
+def test_an_entry_records_to_its_account_unless_it_says_otherwise() -> None:
+    """Only an entry old enough to predate the account keying names its own series."""
+    assert statistic_id_in({CONF_ACCOUNT_ID: ACCOUNT}) == SERIES
+    kept = f"yvw:water_consumption_{METER.lower()}"
+    assert statistic_id_in({CONF_ACCOUNT_ID: ACCOUNT, CONF_STATISTIC_ID: kept}) == kept
 
 
 async def test_first_import_starts_the_running_sum_at_zero(
@@ -60,10 +73,10 @@ async def test_first_import_starts_the_running_sum_at_zero(
     """A new meter begins its cumulative total from nothing."""
     start = datetime(2026, 8, 20, 1, 0, tzinfo=MELBOURNE)
 
-    added = await async_insert_statistics(hass, METER, ADDRESS, readings(start, [10, 20, 30]))
+    added = await async_insert_statistics(hass, SERIES, ADDRESS, readings(start, [10, 20, 30]))
 
     assert len(added) == 3
-    rows = await _stored(hass, statistic_id_for(METER))
+    rows = await _stored(hass, SERIES)
     assert [row["state"] for row in rows] == [10, 20, 30]
     assert [row["sum"] for row in rows] == [10, 30, 60]
 
@@ -73,15 +86,15 @@ async def test_a_second_import_continues_the_running_sum(
 ) -> None:
     """The next day's readings must extend the total, not restart it."""
     start = datetime(2026, 8, 20, 1, 0, tzinfo=MELBOURNE)
-    await async_insert_statistics(hass, METER, ADDRESS, readings(start, [10, 20]))
+    await async_insert_statistics(hass, SERIES, ADDRESS, readings(start, [10, 20]))
     await async_wait_recording_done(hass)
 
     added = await async_insert_statistics(
-        hass, METER, ADDRESS, readings(start + timedelta(hours=2), [5])
+        hass, SERIES, ADDRESS, readings(start + timedelta(hours=2), [5])
     )
 
     assert len(added) == 1
-    rows = await _stored(hass, statistic_id_for(METER))
+    rows = await _stored(hass, SERIES)
     assert [row["sum"] for row in rows] == [10, 30, 35]
 
 
@@ -90,28 +103,28 @@ async def test_replayed_hours_are_not_counted_twice(
 ) -> None:
     """Every poll re-fetches 30 days, so overlap is the normal case."""
     start = datetime(2026, 8, 20, 1, 0, tzinfo=MELBOURNE)
-    await async_insert_statistics(hass, METER, ADDRESS, readings(start, [10, 20]))
+    await async_insert_statistics(hass, SERIES, ADDRESS, readings(start, [10, 20]))
     await async_wait_recording_done(hass)
 
-    added = await async_insert_statistics(hass, METER, ADDRESS, readings(start, [10, 20, 30]))
+    added = await async_insert_statistics(hass, SERIES, ADDRESS, readings(start, [10, 20, 30]))
 
     assert len(added) == 1
-    rows = await _stored(hass, statistic_id_for(METER))
+    rows = await _stored(hass, SERIES)
     assert [row["sum"] for row in rows] == [10, 30, 60]
 
 
 async def test_nothing_new_is_a_no_op(recorder_mock: Recorder, hass: HomeAssistant) -> None:
     """A poll that finds no fresh hours must not write anything."""
     start = datetime(2026, 8, 20, 1, 0, tzinfo=MELBOURNE)
-    await async_insert_statistics(hass, METER, ADDRESS, readings(start, [10]))
+    await async_insert_statistics(hass, SERIES, ADDRESS, readings(start, [10]))
     await async_wait_recording_done(hass)
 
-    assert await async_insert_statistics(hass, METER, ADDRESS, readings(start, [10])) == []
+    assert await async_insert_statistics(hass, SERIES, ADDRESS, readings(start, [10])) == []
 
 
 async def test_no_readings_writes_nothing(recorder_mock: Recorder, hass: HomeAssistant) -> None:
     """A dead session or an empty window must not touch the statistics."""
-    assert await async_insert_statistics(hass, METER, ADDRESS, []) == []
+    assert await async_insert_statistics(hass, SERIES, ADDRESS, []) == []
 
 
 async def test_a_long_gap_is_filled_in_when_the_user_signs_back_in(
@@ -127,7 +140,7 @@ async def test_a_long_gap_is_filled_in_when_the_user_signs_back_in(
 
     # Two days recorded, then the session lapses and nothing is collected.
     before = [UsageReading(start=start + timedelta(hours=hour), litres=10.0) for hour in range(48)]
-    assert len(await async_insert_statistics(hass, METER, ADDRESS, before)) == 48
+    assert len(await async_insert_statistics(hass, SERIES, ADDRESS, before)) == 48
     await async_wait_recording_done(hass)
 
     # Twenty days later the user signs in again, and the portal hands back the
@@ -135,7 +148,7 @@ async def test_a_long_gap_is_filled_in_when_the_user_signs_back_in(
     catch_up = [
         UsageReading(start=start + timedelta(hours=hour), litres=10.0) for hour in range(24 * 22)
     ]
-    added = await async_insert_statistics(hass, METER, ADDRESS, catch_up)
+    added = await async_insert_statistics(hass, SERIES, ADDRESS, catch_up)
     await async_wait_recording_done(hass)
 
     # Only the hours not already held are added, and none are duplicated.
@@ -146,12 +159,12 @@ async def test_a_long_gap_is_filled_in_when_the_user_signs_back_in(
         hass,
         start,
         None,
-        {statistic_id_for(METER)},
+        {SERIES},
         "hour",
         None,
         {"sum", "state"},
     )
-    rows = stats[statistic_id_for(METER)]
+    rows = stats[SERIES]
     assert len(rows) == 24 * 22
     # The running total continues rather than restarting at the gap.
     assert rows[-1]["sum"] == pytest.approx(24 * 22 * 10.0)
@@ -183,13 +196,13 @@ async def test_a_missing_hour_is_filled_in_on_the_next_poll(
     whole = readings(start, [10, 20, 30, 40])
     missing_second = [whole[0], *whole[2:]]
 
-    await async_insert_statistics(hass, METER, ADDRESS, missing_second)
-    rows = await _stored(hass, statistic_id_for(METER))
+    await async_insert_statistics(hass, SERIES, ADDRESS, missing_second)
+    rows = await _stored(hass, SERIES)
     assert [row["sum"] for row in rows] == [10, 40, 80], "the damaged series"
 
-    added = await async_insert_statistics(hass, METER, ADDRESS, whole)
+    added = await async_insert_statistics(hass, SERIES, ADDRESS, whole)
 
-    rows = await _stored(hass, statistic_id_for(METER))
+    rows = await _stored(hass, SERIES)
     assert [row["state"] for row in rows] == [10, 20, 30, 40]
     assert [row["sum"] for row in rows] == [10, 30, 60, 100]
     assert [r.litres for r in added] == [20, 30, 40]
@@ -201,11 +214,11 @@ async def test_a_wrong_figure_is_corrected_and_the_total_realigned(
     """The portal is the authority; a stored hour that disagrees is rewritten."""
     start = datetime(2026, 8, 20, 1, 0, tzinfo=MELBOURNE)
 
-    await async_insert_statistics(hass, METER, ADDRESS, readings(start, [10, 999, 30]))
+    await async_insert_statistics(hass, SERIES, ADDRESS, readings(start, [10, 999, 30]))
     await async_wait_recording_done(hass)
-    await async_insert_statistics(hass, METER, ADDRESS, readings(start, [10, 20, 30]))
+    await async_insert_statistics(hass, SERIES, ADDRESS, readings(start, [10, 20, 30]))
 
-    rows = await _stored(hass, statistic_id_for(METER))
+    rows = await _stored(hass, SERIES)
     assert [row["state"] for row in rows] == [10, 20, 30]
     assert [row["sum"] for row in rows] == [10, 30, 60]
 
@@ -217,12 +230,12 @@ async def test_a_poll_that_agrees_rewrites_nothing(
     start = datetime(2026, 8, 20, 1, 0, tzinfo=MELBOURNE)
     first = readings(start, [10, 20, 30])
 
-    await async_insert_statistics(hass, METER, ADDRESS, first)
+    await async_insert_statistics(hass, SERIES, ADDRESS, first)
     await async_wait_recording_done(hass)
-    added = await async_insert_statistics(hass, METER, ADDRESS, first)
+    added = await async_insert_statistics(hass, SERIES, ADDRESS, first)
 
     assert added == []
-    rows = await _stored(hass, statistic_id_for(METER))
+    rows = await _stored(hass, SERIES)
     assert [row["sum"] for row in rows] == [10, 30, 60]
 
 
@@ -236,12 +249,12 @@ async def test_hours_the_meter_never_reported_are_not_treated_as_damage(
         UsageReading(start=start + timedelta(hours=3), litres=30),
     ]
 
-    await async_insert_statistics(hass, METER, ADDRESS, sparse)
+    await async_insert_statistics(hass, SERIES, ADDRESS, sparse)
     await async_wait_recording_done(hass)
-    added = await async_insert_statistics(hass, METER, ADDRESS, sparse)
+    added = await async_insert_statistics(hass, SERIES, ADDRESS, sparse)
 
     assert added == []
-    rows = await _stored(hass, statistic_id_for(METER))
+    rows = await _stored(hass, SERIES)
     assert [row["sum"] for row in rows] == [10, 40]
 
 
@@ -253,10 +266,10 @@ async def test_the_repair_keeps_everything_before_it_untouched(
     whole = readings(start, [10, 20, 30, 40, 50])
     damaged = [*whole[:3], whole[4]]
 
-    await async_insert_statistics(hass, METER, ADDRESS, damaged)
+    await async_insert_statistics(hass, SERIES, ADDRESS, damaged)
     await async_wait_recording_done(hass)
-    await async_insert_statistics(hass, METER, ADDRESS, whole)
+    await async_insert_statistics(hass, SERIES, ADDRESS, whole)
 
-    rows = await _stored(hass, statistic_id_for(METER))
+    rows = await _stored(hass, SERIES)
     assert [row["state"] for row in rows] == [10, 20, 30, 40, 50]
     assert [row["sum"] for row in rows] == [10, 30, 60, 100, 150]
