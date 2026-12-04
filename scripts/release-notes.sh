@@ -18,9 +18,20 @@ else
 fi
 
 # The changes in this release, newest first, with the reasoning intact.
-git log --no-merges --pretty=format:'## %s%n%n%b' "$range"
+#
+# A squashed pull request brings its own headings down into the commit body.
+# Left alone they sit at the same level as the subjects around them, so the
+# sections of one change read as a list of separate ones. Each body is pushed
+# two levels down to sit under the change it belongs to. Only `##` and deeper
+# are moved: a lone `#` at the start of a line is far more likely to be a
+# comment in an example than a heading.
+for sha in $(git log --no-merges --pretty=format:'%H' "$range"); do
+    git log -1 --pretty=format:'## %s%n' "$sha"
+    echo
+    git log -1 --pretty=format:'%b' "$sha" | sed -E 's/^(#{2,4}) /##\1 /'
+    echo
+done
 
-echo
 echo
 
 if [ -n "$previous" ]; then
