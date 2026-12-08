@@ -26,6 +26,13 @@ jobs:
       - name: Compose release notes
         run: ./scripts/release-notes.sh "$GITHUB_REF_NAME" > release-notes.md
       - name: Create release
-        run: gh release create "$GITHUB_REF_NAME" --notes-file release-notes.md
+        # --title, or gh sends an empty name and the release shows as a blank
+        # heading above its notes. The tag is the honest title for a generated
+        # release: a summary composed here would be a guess, and the first
+        # heading in the notes is already the newest change.
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file release-notes.md
         env:
           GH_TOKEN: ${{ github.token }}
