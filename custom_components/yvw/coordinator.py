@@ -35,6 +35,7 @@ from .const import (
     DEFAULT_PROBE_STEP_MINUTES,
     DOMAIN,
     EVENT_AUTH_FAILED,
+    EVENT_DAY_COMPLETE,
     EVENT_KEEPALIVE,
     EVENT_NEW_READINGS,
     FAILURE_RETRY,
@@ -78,6 +79,13 @@ class YvwData:
     yesterday_complete: bool = False
     last_full_day: date | None = None
     last_full_day_litres: float | None = None
+    last_full_day_hours: tuple[float, ...] = ()
+    """That day's hourly figures, in order, for anything a total cannot answer.
+
+    Whether the water ever stopped is the obvious one: two days can use the
+    same amount, one of them in bursts with the meter still in between, the
+    other by never quite stopping. Only the hours tell them apart.
+    """
 
 
 class YvwCoordinator(DataUpdateCoordinator[YvwData]):
@@ -619,6 +627,15 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
             self._async_fire_new_readings(added)
 
         data = self._summarise(readings)
+        # Tied to the hours having just been recorded, not to the day merely
+        # looking complete: `added` is empty when a poll re-reads what is
+        # already stored, so a restart re-summarising the same history
+        # announces nothing and nobody is told twice about one day.
+        if data.last_full_day is not None and any(
+            reading.start.astimezone(self._portal_tz).date() == data.last_full_day
+            for reading in added
+        ):
+            self._async_fire_day_complete(data)
         if data.yesterday_complete:
             # What a failure needs to know: whether today's readings are still
             # owed. Stale data cannot answer that, because it says yesterday was
@@ -876,6 +893,42 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
             },
         )
 
+    @callback
+    def _async_fire_day_complete(self, data: YvwData) -> None:
+        """Announce a day whose hours are all in, and the shape of its use.
+
+        The derived figures are carried alongside the hours because they are
+        facts about the day rather than a judgement on it, and because working
+        a minimum and its count out in a template is a great deal of ceremony
+        for something already in hand. What counts as too many hours at the
+        same figure is left to whoever is reading: a household that empties a
+        rainwater tank overnight is not leaking, and this cannot know that.
+        """
+        hours = data.last_full_day_hours
+        baseline = min(hours)
+        self._async_fire(
+            EVENT_DAY_COMPLETE,
+            {
+                "entry_id": self.config_entry.entry_id,
+                "account_id": self.account_id,
+                "meter_serial": self.meter_serial,
+                "address": self.address,
+                "statistic_id": self.statistic_id,
+                "day": data.last_full_day.isoformat() if data.last_full_day else None,
+                "hours": list(hours),
+                "litres": round(sum(hours), 3),
+                # How often the meter saw nothing at all. A household that
+                # sleeps leaves several of these; a leak leaves none.
+                "zero_hours": sum(1 for litres in hours if litres == 0),
+                # The quietest hour of the day, and how much of the day was
+                # spent at exactly it. Water that never stops tends to stop at
+                # the same figure hour after hour, which is the shape worth
+                # noticing rather than the figure itself.
+                "baseline_litres": baseline,
+                "baseline_hours": sum(1 for litres in hours if litres == baseline),
+            },
+        )
+
     def _hours_in_day(self, day: date) -> int:
         """Return how many hours that day actually has where the meter is.
 
@@ -910,13 +963,21 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
         last_full_day = max(complete_days) if complete_days else None
 
         yesterday = (datetime.now(self._portal_tz) - timedelta(days=1)).date()
+        # Rounded here rather than at the point of use: the portal's figures
+        # arrive as floats, and two hours that metered the same trickle have
+        # to compare equal for a steady baseline to be recognisable at all.
+        full_day_hours = (
+            tuple(
+                round(hour.litres, 3)
+                for hour in sorted(by_day[last_full_day], key=lambda hour: hour.start)
+            )
+            if last_full_day is not None
+            else ()
+        )
         return YvwData(
             latest=readings[-1],
             yesterday_complete=(len(by_day.get(yesterday, ())) >= self._hours_in_day(yesterday)),
             last_full_day=last_full_day,
-            last_full_day_litres=(
-                sum(hour.litres for hour in by_day[last_full_day])
-                if last_full_day is not None
-                else None
-            ),
+            last_full_day_litres=(sum(full_day_hours) if last_full_day is not None else None),
+            last_full_day_hours=full_day_hours,
         )

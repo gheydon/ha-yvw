@@ -295,6 +295,72 @@ The event carries `count`, `litres`, `first_hour`, `last_hour`, `statistic_id`,
 `meter_serial`, `account_id`, `address` and `entry_id`. Hours are the start of
 the interval, in local time.
 
+Once a day's hours are all in, `yvw_day_complete` fires with that day's shape:
+`day`, `hours` (the hourly litres in order), `litres` for the total, and three
+figures worked out from them — `zero_hours`, how many hours the meter saw
+nothing at all; `baseline_litres`, the quietest hour of the day; and
+`baseline_hours`, how much of the day was spent at exactly that figure. It
+carries the same identifying fields as the others.
+
+It fires when those hours are *recorded*, not whenever a day looks complete, so
+a restart re-reading the same history announces nothing and nobody is told
+twice about one day. A catch-up that fills several days at once announces the
+newest of them.
+
+### Spotting a leak
+
+A daily total cannot tell a heavy day from a leaking one: the same hundred
+litres can go through a shower and a washing machine, or through something that
+never quite stops. The hours can, because a household that sleeps leaves hours
+where the meter saw nothing, and a leak leaves none — just the same small figure
+hour after hour, which is the leak itself metered while nobody was using
+anything.
+
+So: no zero hours all day, and several hours at exactly the same non-zero
+figure.
+
+```yaml
+automation:
+  - alias: Water may be running
+    description: >-
+      A day that never reached zero, and spent hours at the same small figure,
+      is water that did not stop. Checked once, when yesterday's hours arrive.
+    triggers:
+      - trigger: event
+        event_type: yvw_day_complete
+    variables:
+      base: "{{ trigger.event.data.baseline_litres }}"
+      steady: "{{ trigger.event.data.baseline_hours }}"
+      hours: "{{ trigger.event.data.hours | count }}"
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.event.data.zero_hours == 0 and base > 0 and steady >= 3 }}
+    actions:
+      - action: notify.persistent_notification
+        data:
+          title: Water may be running
+          message: >-
+            {{ trigger.event.data.day }} never reached zero. The quietest hour
+            still used {{ base }} L, and {{ steady }} of its {{ hours }} hours
+            used exactly that — around {{ (base * hours) | round }} L a day
+            running away. The day came to
+            {{ trigger.event.data.litres | round }} L.
+```
+
+`steady >= 3` is the part worth tuning. A real leak runs through every quiet
+hour of the day, so it will usually be far more than three; three is low enough
+to catch a slow one and high enough that a single odd hour does not raise it.
+Raise it if your household genuinely never stops.
+
+What this cannot know is whether the water was *wanted*. A rainwater tank
+topping up overnight, a long irrigation cycle, a recirculating pump or a pool
+all leave the same signature, and so does a party. Treat it as a reason to go
+and look at the meter, not as a verdict.
+
+It is also only as prompt as the readings: Yarra Valley Water publishes
+yesterday, so a leak that starts this morning is reported tomorrow.
+
 A `yvw_auth_failed` event fires when the session lapses. Getting it back needs a
 person and a verification code, so it is worth being told rather than noticing
 later that readings stopped:

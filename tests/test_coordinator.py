@@ -33,6 +33,7 @@ from custom_components.yvw.const import (
     CONF_SID,
     DOMAIN,
     EVENT_AUTH_FAILED,
+    EVENT_DAY_COMPLETE,
     EVENT_KEEPALIVE,
     EVENT_NEW_READINGS,
     FAILURE_RETRY,
@@ -131,6 +132,106 @@ def hourly(count: int, litres: float = 10.0) -> list[UsageReading]:
     return [
         UsageReading(start=start + timedelta(hours=index), litres=litres) for index in range(count)
     ]
+
+
+def day_of(litres: list[float], on: date = date(2026, 8, 20)) -> list[UsageReading]:
+    """Return one named day's hours, with the figures given."""
+    midnight = datetime(on.year, on.month, on.day, tzinfo=MELBOURNE)
+    return [
+        UsageReading(start=midnight + timedelta(hours=hour), litres=value)
+        for hour, value in enumerate(litres)
+    ]
+
+
+# A day that sleeps: nothing at all for most of the night.
+QUIET_NIGHT = [0.0] * 6 + [45.0, 120.0, 60.0] + [0.0, 0.0, 30.0] + [0.0] * 9 + [25.0, 10.0, 0.0]
+# The same household with something running: never nothing, and the same
+# trickle hour after hour in between the real use.
+NEVER_STOPS = [1.5] * 6 + [46.5, 121.5, 61.5] + [1.5, 1.5, 31.5] + [1.5] * 9 + [26.5, 11.5, 1.5]
+
+
+async def test_a_complete_day_fires_an_event(recorder_mock: Recorder, hass: HomeAssistant) -> None:
+    """A day's hours are what answers questions a daily total cannot."""
+    events: list[Event] = []
+    hass.bus.async_listen(EVENT_DAY_COMPLETE, events.append)
+    coordinator = build_coordinator(hass, StubApi(day_of(QUIET_NIGHT)))
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+    await hass.async_block_till_done()
+
+    assert len(events) == 1
+    data = events[0].data
+    assert data["day"] == "2026-08-20"
+    assert data["hours"] == QUIET_NIGHT
+    assert data["litres"] == round(sum(QUIET_NIGHT), 3)
+    assert data["meter_serial"] == METER
+
+
+async def test_a_day_that_sleeps_reports_its_quiet_hours(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Hours of nothing are the ordinary case, and the one to tell apart."""
+    events: list[Event] = []
+    hass.bus.async_listen(EVENT_DAY_COMPLETE, events.append)
+    coordinator = build_coordinator(hass, StubApi(day_of(QUIET_NIGHT)))
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+    await hass.async_block_till_done()
+
+    data = events[0].data
+    assert data["zero_hours"] == QUIET_NIGHT.count(0.0)
+    assert data["baseline_litres"] == 0
+    assert data["baseline_hours"] == QUIET_NIGHT.count(0.0)
+
+
+async def test_a_day_that_never_stops_reports_its_baseline(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Water that never stops, at the same figure hour after hour, is a leak."""
+    events: list[Event] = []
+    hass.bus.async_listen(EVENT_DAY_COMPLETE, events.append)
+    coordinator = build_coordinator(hass, StubApi(day_of(NEVER_STOPS)))
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+    await hass.async_block_till_done()
+
+    data = events[0].data
+    assert data["zero_hours"] == 0
+    assert data["baseline_litres"] == 1.5
+    assert data["baseline_hours"] == NEVER_STOPS.count(1.5)
+
+
+async def test_an_unfinished_day_announces_nothing(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Half a day cannot say whether the water stopped in the half not seen."""
+    events: list[Event] = []
+    hass.bus.async_listen(EVENT_DAY_COMPLETE, events.append)
+    coordinator = build_coordinator(hass, StubApi(day_of(QUIET_NIGHT[:12])))
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+    await hass.async_block_till_done()
+
+    assert events == []
+
+
+async def test_a_day_is_announced_once(recorder_mock: Recorder, hass: HomeAssistant) -> None:
+    """Every poll re-reads the same month, and nobody wants telling twice."""
+    coordinator = build_coordinator(hass, StubApi(day_of(NEVER_STOPS)))
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+
+    events: list[Event] = []
+    hass.bus.async_listen(EVENT_DAY_COMPLETE, events.append)
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+    await hass.async_block_till_done()
+
+    assert events == []
 
 
 async def test_new_readings_fire_an_event(recorder_mock: Recorder, hass: HomeAssistant) -> None:

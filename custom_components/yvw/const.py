@@ -239,6 +239,11 @@ STATUS_NOT_AVAILABLE = "Not available"
 # fresh consumption data rather than polling entities.
 EVENT_NEW_READINGS = f"{DOMAIN}_new_readings"
 
+# Fired once a day's hours are all in, carrying the shape of that day's use.
+# A daily total cannot say whether the water ever stopped; the hour-by-hour
+# figures can, which is what makes a leak visible.
+EVENT_DAY_COMPLETE = f"{DOMAIN}_day_complete"
+
 # Fired when the portal session lapses. Re-authenticating needs a person and an
 # verification code, so it is worth being able to notify rather than waiting
 # to notice.
