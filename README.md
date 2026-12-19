@@ -354,12 +354,22 @@ to catch a slow one and high enough that a single odd hour does not raise it.
 Raise it if your household genuinely never stops.
 
 What this cannot know is whether the water was *wanted*. A rainwater tank
-topping up overnight, a long irrigation cycle, a recirculating pump or a pool
-all leave the same signature, and so does a party. Treat it as a reason to go
-and look at the meter, not as a verdict.
+topping up overnight, a long irrigation cycle, a recirculating pump, a pool, or
+an evaporative cooler running through a hot night all leave the same signature,
+and so does a party.
+
+**This is not leak detection.** It is a guess made from twenty-four numbers a
+day, with no idea where the water went or whether anything is wrong at all, and
+it can be wrong in both directions: a leak that never settles to a steady figure
+will pass unnoticed, and a hot week of cooling will look like a burst pipe. Take
+it as a prompt to go and read the meter yourself, never as a verdict, and never
+as a reason not to call a plumber. The meter and a plumber are the instruments;
+this only suggests when to use them.
 
 It is also only as prompt as the readings: Yarra Valley Water publishes
 yesterday, so a leak that starts this morning is reported tomorrow.
+
+### Events about the session
 
 A `yvw_auth_failed` event fires when the session lapses. Getting it back needs a
 person and a verification code, so it is worth being told rather than noticing
