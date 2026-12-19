@@ -357,6 +357,78 @@ async def test_a_refused_code_is_reported_as_such(monkeypatch) -> None:
     assert login.code_page_html == CODE_PAGE
 
 
+# What AJAX4JSF answers with when the code was taken: no page, just somewhere
+# to go. The browser follows it, and following it is what ends the login.
+A4J_REDIRECT = (
+    '<?xml version="1.0" encoding="UTF-8"?>'
+    '<html xmlns="http://www.w3.org/1999/xhtml"><head>'
+    '<meta name="Ajax-Response" content="redirect" />'
+    '<meta name="Location" content="/myaccount/s/" />'
+    "</head><body></body></html>"
+)
+
+
+async def test_an_accepted_code_is_followed_to_where_it_points(monkeypatch) -> None:
+    """Skipping the redirect leaves the login unfinished.
+
+    The session stays parked on the login flow, so confirming it bounces to
+    /s/login and a correct code is reported back as a wrong one.
+    """
+    session = FakeSession()
+    login, _ = await _login_with(monkeypatch, session)
+    gets_after_login = len(session.gets)
+    session._post_body = A4J_REDIRECT
+
+    async def fake_finish():
+        return "sid-value"
+
+    login.async_finish = fake_finish
+
+    assert await login.async_submit_code("123456") == "sid-value"
+
+    followed = session.gets[gets_after_login:]
+    assert len(followed) == 1
+    assert followed[0] == "https://myaccount.yvw.com.au/myaccount/s/"
+
+
+async def test_the_redirect_target_is_unescaped_before_it_is_followed(monkeypatch) -> None:
+    """It arrives as markup, so its query separators arrive as entities."""
+    session = FakeSession()
+    login, _ = await _login_with(monkeypatch, session)
+    gets_after_login = len(session.gets)
+    session._post_body = A4J_REDIRECT.replace(
+        '"/myaccount/s/"', '"/myaccount/s/?ec=302&amp;startURL=%2Fmyaccount%2Fs%2F"'
+    )
+
+    async def fake_finish():
+        return "sid-value"
+
+    login.async_finish = fake_finish
+    await login.async_submit_code("123456")
+
+    assert session.gets[gets_after_login:] == [
+        "https://myaccount.yvw.com.au/myaccount/s/?ec=302&startURL=%2Fmyaccount%2Fs%2F"
+    ]
+
+
+async def test_a_re_rendered_page_is_not_mistaken_for_a_redirect(monkeypatch) -> None:
+    """A refusal comes back as the page again, and must not be chased."""
+    session = FakeSession()
+    login, _ = await _login_with(monkeypatch, session)
+    gets_after_login = len(session.gets)
+    session._post_body = CODE_PAGE
+
+    async def finish_rejects():
+        raise YvwInvalidCode("The verification step was not completed")
+
+    login.async_finish = finish_rejects
+
+    with pytest.raises(YvwInvalidCode):
+        await login.async_submit_code("123456")
+
+    assert session.gets[gets_after_login:] == []
+
+
 def test_hidden_code_fields_are_preferred_over_visible_boxes() -> None:
     """Scripts copy what is typed into hidden fields, and those get posted.
 
@@ -457,6 +529,8 @@ def test_the_ajax_parameters_are_posted_instead_of_the_button_label() -> None:
         ("SMS", " sent by text message"),
         ("sms", " sent by text message"),
         ("EMAIL", " sent by email"),
+        ("app", " from your authenticator app"),
+        ("APP", " from your authenticator app"),
         ("TOTP", " from your authenticator app"),
         ("authenticator", " from your authenticator app"),
     ],

@@ -70,6 +70,15 @@ _A4J_PARAMS_RE = re.compile(r"'parameters'\s*:\s*\{([^}]*)\}")
 _A4J_PAIR_RE = re.compile(r"'([^']+)'\s*:\s*'([^']*)'")
 _A4J_REQUEST_FIELD = "AJAXREQUEST"
 
+# An accepted code is not answered with a page at all. AJAX4JSF replies with a
+# pair of meta tags telling the browser where to go next, and the sign-in is
+# only finished once that is followed: the session stays on the login flow
+# until then, which reads from here as the code having been refused.
+_A4J_REDIRECT_RE = re.compile(
+    r'name="Ajax-Response"\s+content="redirect".*?name="Location"\s+content="([^"]+)"',
+    re.IGNORECASE | re.DOTALL,
+)
+
 CODE_LENGTH = len(_DIGIT_ORDER)
 
 # Salesforce serves a login flow from a Visualforce page under /apex/.
@@ -119,6 +128,9 @@ def page_message(html: str) -> str | None:
 MFA_CHANNELS = {
     "sms": "sent by text message",
     "email": "sent by email",
+    # "app" is what an authenticator account was reported as returning; the
+    # other two spellings cost nothing and were guesses before that.
+    "app": "from your authenticator app",
     "totp": "from your authenticator app",
     "authenticator": "from your authenticator app",
 }
@@ -445,10 +457,19 @@ class YvwLogin:
         except (aiohttp.ClientError, TimeoutError) as err:
             raise cannot_connect(err) from err
 
-        # An AJAX postback answers with a page fragment, which may still carry
-        # the code fields whether or not the code was taken. Whether the session
-        # actually works is the only reliable answer, so ask that instead of
-        # reading the response.
+        # A refusal answers with a page fragment, which may still carry the code
+        # fields whether or not the code was taken, so the response body cannot
+        # say which happened and the session is asked instead. An acceptance is
+        # the one case the body does settle: it carries no page, only somewhere
+        # to go, and going there is what completes the login. Skipping it leaves
+        # the session parked on the login flow, so a correct code is reported as
+        # a wrong one.
+        redirect = _A4J_REDIRECT_RE.search(returned)
+        if redirect:
+            destination = urljoin(target, unescape(redirect.group(1)))
+            _LOGGER.debug("The code was accepted; following it to %s", describe_url(destination))
+            await self._async_get(destination)
+
         try:
             return await self.async_finish()
         except YvwInvalidCode:
