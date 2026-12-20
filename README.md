@@ -74,6 +74,19 @@ so there is nothing to look up. Closed accounts are listed too and labelled as
 such, since they no longer have a meter reporting. If the list comes back empty,
 setup asks for the account number instead — the 10-digit number on your bill.
 
+### Where the code comes from
+
+Most accounts get the code by text message. Some get it from an authenticator
+app instead, and both work.
+
+Which one you get is not yours to choose: MyAccount has no setting for it. The
+profile menu offers your name, login email, password and mobile number, and
+nothing else, and the portal's own help lists the same. Accounts on an
+authenticator app are ones that had it set up on YVW Online, before the move to
+MyAccount, and kept it through the migration. So it cannot be turned on, and as
+far as anyone has found, not turned off either — if you are on it and would
+rather not be, Yarra Valley Water would have to do it for you.
+
 ## What is stored
 
 **Your email address and password are never saved.** They are sent once, to the
