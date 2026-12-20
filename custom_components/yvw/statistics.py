@@ -29,6 +29,7 @@ from homeassistant.components.recorder.statistics import (
 )
 from homeassistant.const import UnitOfVolume
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import VolumeConverter
 
 from .api import UsageReading
@@ -165,6 +166,31 @@ async def _async_stored_rows(
         {"state", "sum"},
     )
     return rows.get(statistic_id, [])
+
+
+async def async_hourly_litres(
+    hass: HomeAssistant, statistic_id: str, start: datetime, end: datetime
+) -> list[tuple[datetime, float]]:
+    """Return (hour, litres) for every hour stored in a window, oldest first.
+
+    The readings a poll holds reach back hours, not weeks, so anything that
+    spans days has to be asked of the statistics instead. They are the better
+    source anyway: complete, already backfilled to wherever the meter's history
+    began, and unaffected by a restart.
+
+    Hours the meter never reported are absent rather than zero. A gap is not a
+    quiet hour — the meter saying nothing and the meter saying nothing happened
+    are different claims, and only the second one is evidence.
+    """
+    rows = await _async_stored_rows(hass, statistic_id, start, end)
+    hours: list[tuple[datetime, float]] = []
+    for row in rows:
+        state = row.get("state")
+        if state is None:
+            continue
+        hours.append((dt_util.utc_from_timestamp(row["start"]), float(state)))
+    hours.sort()
+    return hours
 
 
 async def _async_first_disagreement(

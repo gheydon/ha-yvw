@@ -19,6 +19,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
+from .const import QUIET_LOOKBACK_DAYS
 from .coordinator import YvwConfigEntry, YvwCoordinator
 from .entity import YvwEntity
 
@@ -37,6 +38,8 @@ async def async_setup_entry(
             LastReadingSensor(coordinator),
             SessionStatusSensor(coordinator),
             CatchupStartSensor(coordinator),
+            HoursSinceQuietSensor(coordinator),
+            QuietHoursSensor(coordinator),
         ]
     )
 
@@ -93,6 +96,87 @@ class LastFullDayUsageSensor(YvwEntity, SensorEntity):
         if day is None:
             return None
         return {"date": day.isoformat()}
+
+
+class HoursSinceQuietSensor(YvwEntity, SensorEntity):
+    """How long it has been since an hour the water was off.
+
+    The one figure here that reaches across days, and the useful one for
+    noticing a leak early. A day that started with a leak at 9am still had its
+    quiet morning, so counting quiet hours within the day says nothing until
+    the day after; counting from the last quiet hour notices it that evening,
+    and keeps climbing if it has now been three days.
+
+    Being an entity rather than only an event, its own history accumulates in
+    the recorder, so it can be charted and compared without any of this having
+    to be worked out in a template.
+    """
+
+    _attr_native_unit_of_measurement = UnitOfTime.HOURS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
+
+    def __init__(self, coordinator: YvwCoordinator) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, "hours_since_quiet")
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the hours since the water was last off."""
+        return self.coordinator.data.hours_since_quiet
+
+    @property
+    def extra_state_attributes(self) -> dict[str, float | int | bool] | None:
+        """Return what the figure was measured against.
+
+        The threshold travels with the reading because the reading cannot be
+        judged without it, and because changing the option changes the history
+        from that point on: a chart with a step in it is otherwise a mystery.
+        """
+        hours = self.coordinator.data.hours_since_quiet
+        if hours is None:
+            return None
+        return {
+            "quiet_under_litres": self.coordinator.quiet_under_litres,
+            "lookback_days": QUIET_LOOKBACK_DAYS,
+            # True once nothing quiet remains in the window, where the figure
+            # stops being a measurement and becomes the window's own length.
+            "at_lookback_limit": hours >= QUIET_LOOKBACK_DAYS * 24,
+        }
+
+
+class QuietHoursSensor(YvwEntity, SensorEntity):
+    """How many hours of the last full day the water was off.
+
+    Separate from the figure above because it answers a different question:
+    not how long since the water stopped, but how much of a day it spends
+    stopped. That is the one worth watching to pick a threshold, which is why
+    issue 5 asked for it as history rather than only as an event.
+    """
+
+    _attr_native_unit_of_measurement = UnitOfTime.HOURS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 0
+
+    def __init__(self, coordinator: YvwCoordinator) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, "quiet_hours")
+
+    @property
+    def native_value(self) -> int | None:
+        """Return the number of quiet hours in that day."""
+        return self.coordinator.data.quiet_hours_last_full_day
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | float] | None:
+        """Return which day it covers and the threshold it used."""
+        data = self.coordinator.data
+        if data.last_full_day is None:
+            return None
+        return {
+            "date": data.last_full_day.isoformat(),
+            "quiet_under_litres": self.coordinator.quiet_under_litres,
+        }
 
 
 class LastReadingSensor(YvwEntity, SensorEntity):

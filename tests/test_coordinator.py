@@ -30,6 +30,7 @@ from custom_components.yvw.const import (
     CONF_METER_SERIAL,
     CONF_PROBE_ENABLED,
     CONF_PROBE_STEP_MINUTES,
+    CONF_QUIET_UNDER_LITRES,
     CONF_SID,
     DOMAIN,
     EVENT_AUTH_FAILED,
@@ -42,6 +43,7 @@ from custom_components.yvw.const import (
     MAX_HISTORY_DAYS,
     MAX_KEEPALIVE_MINUTES,
     MAX_PROBE_MINUTES,
+    QUIET_LOOKBACK_DAYS,
     UPDATE_INTERVAL,
 )
 from custom_components.yvw.coordinator import YvwCoordinator, YvwData
@@ -148,6 +150,187 @@ QUIET_NIGHT = [0.0] * 6 + [45.0, 120.0, 60.0] + [0.0, 0.0, 30.0] + [0.0] * 9 + [
 # The same household with something running: never nothing, and the same
 # trickle hour after hour in between the real use.
 NEVER_STOPS = [1.5] * 6 + [46.5, 121.5, 61.5] + [1.5, 1.5, 31.5] + [1.5] * 9 + [26.5, 11.5, 1.5]
+
+
+# A leak that wanders, which is what issue 5 pointed out a real one does:
+# pressure moves through the day and a split worsens, so the trickle is around
+# the same figure rather than exactly it.
+WANDERS = [1.5, 1.6, 1.4, 1.55] * 5 + [45.0, 120.0, 60.0, 30.0]
+
+
+def hours_ending_now(litres: list[float]) -> list[UsageReading]:
+    """Return hours running up to the most recent complete one.
+
+    Anything measured against the lookback window has to sit inside it, and the
+    window ends at the present. A fixed date in the fixtures would fall out of
+    the window the moment it aged a month, which is a test that passes until it
+    quietly does not.
+    """
+    last = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    first = last - timedelta(hours=len(litres) - 1)
+    return [
+        UsageReading(start=first + timedelta(hours=index), litres=value)
+        for index, value in enumerate(litres)
+    ]
+
+
+async def test_hours_since_quiet_counts_from_the_last_quiet_hour(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """The figure a single day cannot give, and the one that notices early."""
+    coordinator = build_coordinator(hass, StubApi(hours_ending_now([0.0, 5.0, 5.0, 5.0])))
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+
+    # Quiet four hours back, three hours of use since.
+    assert coordinator.data.hours_since_quiet == 3.0
+
+
+async def test_a_trickle_under_the_threshold_still_counts_as_stopped(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Holding out for a true nought was the complaint in issue 5.
+
+    A meter reading 0.4 L for an hour has stopped by any measure that matters;
+    that figure is its own resolution rather than a flow.
+    """
+    coordinator = build_coordinator(hass, StubApi(hours_ending_now([0.4, 5.0, 5.0])))
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+
+    assert coordinator.data.hours_since_quiet == 2.0
+
+
+async def test_the_threshold_can_be_raised(recorder_mock: Recorder, hass: HomeAssistant) -> None:
+    """A house whose meter always reads a little needs its own figure."""
+    coordinator = build_coordinator(
+        hass,
+        StubApi(hours_ending_now([4.0, 50.0, 50.0])),
+        {CONF_QUIET_UNDER_LITRES: 5.0},
+    )
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+
+    assert coordinator.quiet_under_litres == 5.0
+    assert coordinator.data.hours_since_quiet == 2.0
+
+
+async def test_a_window_with_nothing_quiet_in_it_reports_the_window(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """The window's length is a floor, not a measurement, and saying so beats None.
+
+    None reads as "not known yet", which is the opposite of what a month of
+    water that never stopped means.
+    """
+    coordinator = build_coordinator(hass, StubApi(hours_ending_now([50.0] * 6)))
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+
+    assert coordinator.data.hours_since_quiet == QUIET_LOOKBACK_DAYS * 24
+
+
+async def test_hours_since_quiet_is_unknown_with_nothing_stored(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Before any history arrives there is nothing to count from."""
+    coordinator = build_coordinator(hass, StubApi([]))
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+
+    assert coordinator.data.hours_since_quiet is None
+
+
+async def test_the_figure_is_ready_on_the_poll_that_recorded_the_hours(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Recording is queued, so the poll that writes the hours cannot read them back.
+
+    Asking the statistics alone raced that write: the newest hours were not in
+    the database yet, so a fresh install reported nothing at all until some
+    later poll. Hence the readings being merged in, and hence this test not
+    waiting for the recorder.
+    """
+    coordinator = build_coordinator(hass, StubApi(hours_ending_now([0.0, 5.0, 5.0])))
+
+    await coordinator.async_refresh()
+
+    assert coordinator.data.hours_since_quiet == 2.0
+
+
+async def test_the_event_keeps_the_fields_it_always_had(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """The readme's automation has read these since 1.1.0.
+
+    Changing what they mean would alter what people's own automations do
+    without anything telling them, so the new figures sit alongside them.
+    """
+    events: list[Event] = []
+    hass.bus.async_listen(EVENT_DAY_COMPLETE, events.append)
+    coordinator = build_coordinator(hass, StubApi(day_of(NEVER_STOPS)))
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+    await hass.async_block_till_done()
+
+    data = events[0].data
+    assert data["zero_hours"] == 0
+    assert data["baseline_litres"] == 1.5
+    assert data["baseline_hours"] == NEVER_STOPS.count(1.5)
+
+
+async def test_the_event_counts_hours_the_water_was_off(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """A trickle is not nothing, but it is the water being off."""
+    events: list[Event] = []
+    hass.bus.async_listen(EVENT_DAY_COMPLETE, events.append)
+    coordinator = build_coordinator(
+        hass, StubApi(day_of(NEVER_STOPS)), {CONF_QUIET_UNDER_LITRES: 2.0}
+    )
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+    await hass.async_block_till_done()
+
+    data = events[0].data
+    # Nothing reads a true nought, so the old count sees a leak all day...
+    assert data["zero_hours"] == 0
+    # ...while the new one sees an ordinary house whose meter never quite rests.
+    assert data["quiet_hours"] == NEVER_STOPS.count(1.5)
+    assert data["quiet_under_litres"] == 2.0
+
+
+async def test_steady_hours_lets_a_leak_wander(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Demanding the identical figure hour after hour describes a machine.
+
+    The substance of issue 5: a real leak moves with pressure and worsens, so
+    counting only the hours that match exactly undercounts it badly.
+    """
+    events: list[Event] = []
+    hass.bus.async_listen(EVENT_DAY_COMPLETE, events.append)
+    coordinator = build_coordinator(hass, StubApi(day_of(WANDERS)))
+
+    await coordinator.async_refresh()
+    await async_wait_recording_done(hass)
+    await hass.async_block_till_done()
+
+    data = events[0].data
+    # Exactly the quietest figure: five hours out of twenty-four, which reads
+    # as nothing much.
+    assert data["baseline_litres"] == 1.4
+    assert data["baseline_hours"] == 5
+    # About the quietest figure: twenty hours, which reads as a leak.
+    assert data["steady_hours"] == 20
+    assert data["steady_within_litres"] == 0.5
 
 
 async def test_a_complete_day_fires_an_event(recorder_mock: Recorder, hass: HomeAssistant) -> None:

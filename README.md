@@ -257,6 +257,8 @@ figures are not used either way.
 | Last reading | When the meter last reported, which is the end of the hour it covers |
 | Session | Whether the sign-in still works: `active` or `expired` |
 | Looking for readings from | Hours after midnight that each morning's look begins, learned or configured |
+| Hours since the water stopped | How long since an hour the meter saw next to nothing, counted across days |
+| Quiet hours in the last full day | How many of that day's hours the water was effectively off |
 
 The keep-alive has no sensor of its own — when it last ran is an attribute of
 the session sensor, which is the thing it exists to protect.
@@ -329,8 +331,78 @@ where the meter saw nothing, and a leak leaves none — just the same small figu
 hour after hour, which is the leak itself metered while nobody was using
 anything.
 
-So: no zero hours all day, and several hours at exactly the same non-zero
-figure.
+The clearest version of that question is not "did yesterday have a quiet hour"
+but **how long has it been since one**. A leak that starts at nine in the
+morning leaves the quiet night before it untouched, so the day it begins still
+looks ordinary and nothing is said until the day after. Counting from the last
+quiet hour notices the same leak as soon as that evening's hours arrive, and
+keeps counting if it has now been three days — which is a far louder thing to
+know than that yesterday happened to have no quiet hours in it.
+
+That figure is a sensor, so an automation is a threshold rather than a
+template:
+
+```yaml
+automation:
+  - alias: Water may be running
+    description: >-
+      The water has not stopped for a day and a half. Either something is
+      running, or something is leaking.
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.1_example_st_hours_since_the_water_stopped
+        above: 36
+    actions:
+      - action: notify.persistent_notification
+        data:
+          title: Water may be running
+          message: >-
+            The meter has not seen the water stop for
+            {{ states('sensor.1_example_st_hours_since_the_water_stopped') }}
+            hours. Worth a look at the meter.
+```
+
+The entity is named after your address, so yours will not be
+`1_example_st` — check **Settings → Devices & services → Yarra Valley Water**
+for the real one.
+
+Being a sensor, its history accumulates in the recorder, so it can be charted
+and compared without any of this being worked out in a template. The same goes
+for the companion sensor counting how many hours of a day were quiet.
+
+#### Choosing a threshold
+
+`above: 36` is a guess until it is your guess. How many quiet hours your house
+actually has is a question about your house, and the answer is already
+stored — the statistics reach back as far as the meter's own history, which is
+further than any sensor created today can go.
+
+The `yvw.get_quiet_hours` action reads it:
+
+```yaml
+action: yvw.get_quiet_hours
+data:
+  config_entry_id: <your meter>
+  days: 30
+response_variable: quiet
+```
+
+It comes back day by day, with the hours the meter reported, how many of them
+were quiet, the day's total and its quietest hour. Give it a
+`quiet_under_litres` to try a different threshold against the same history
+without changing the setting and waiting a month to see what happens.
+
+An hour counts as quiet below **1 L** by default, which is an option. Exactly
+zero was the first answer and it was too strict: a meter reading a fraction of a
+litre in an hour has stopped by any measure that matters, and holding out for a
+true nought means a house whose meter never quite rests looks permanently like
+a leak. Raise it if yours reads a little, lower it if a real trickle is slipping
+past.
+
+#### The whole day's shape
+
+`yvw_day_complete` carries the hours themselves, for anything the sensors do not
+answer. The original version of this section used it, and still works:
 
 ```yaml
 automation:
@@ -365,6 +437,21 @@ automation:
 hour of the day, so it will usually be far more than three; three is low enough
 to catch a slow one and high enough that a single odd hour does not raise it.
 Raise it if your household genuinely never stops.
+
+`zero_hours` and `baseline_hours` count strictly: hours at exactly nought, and
+hours at exactly the quietest figure. Both are kept exactly as they were, since
+automations have been reading them since 1.1.0, but neither is the better
+question. A real leak wanders — pressure moves through the day and a split
+worsens — so demanding the identical figure hour after hour describes a
+machine rather than a pipe. The event carries the gentler forms alongside:
+
+| field | |
+| --- | --- |
+| `quiet_hours` | hours under the threshold, rather than at exactly nought |
+| `quiet_under_litres` | the threshold that was used |
+| `steady_hours` | hours *about* the quietest figure, not exactly it |
+| `steady_within_litres` | how much either side counted as the same trickle |
+| `hours_since_quiet` | the cross-day figure, the same one the sensor reports |
 
 What this cannot know is whether the water was *wanted*. A rainwater tank
 topping up overnight, a long irrigation cycle, a recirculating pump, a pool, or

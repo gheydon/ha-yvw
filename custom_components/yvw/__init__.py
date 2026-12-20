@@ -7,6 +7,7 @@ import logging
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
+from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
 from .api import YvwApi
@@ -25,11 +26,24 @@ from .coordinator import YvwConfigEntry, YvwCoordinator
 from .migrate import async_rekey_on_account
 from .probe import ProbeStore
 from .schedule_store import ScheduleStore
+from .services import async_setup_services
 from .statistics import statistic_id_in
 
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the integration's actions.
+
+    They belong to the integration rather than to any one meter, and they have
+    to exist whether or not an entry has finished loading: an action that only
+    appears once a session is live is missing exactly when someone is trying to
+    work out why it is not.
+    """
+    async_setup_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool:

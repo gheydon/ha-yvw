@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import random
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
@@ -28,11 +28,13 @@ from .const import (
     CONF_METER_SERIAL,
     CONF_PROBE_ENABLED,
     CONF_PROBE_STEP_MINUTES,
+    CONF_QUIET_UNDER_LITRES,
     DEFAULT_ADAPTIVE_START,
     DEFAULT_CATCHUP_FROM_HOUR,
     DEFAULT_CATCHUP_HOURS,
     DEFAULT_KEEPALIVE_MINUTES,
     DEFAULT_PROBE_STEP_MINUTES,
+    DEFAULT_QUIET_UNDER_LITRES,
     DOMAIN,
     EVENT_AUTH_FAILED,
     EVENT_DAY_COMPLETE,
@@ -46,6 +48,9 @@ from .const import (
     MAX_KEEPALIVE_MINUTES,
     MAX_PROBE_MINUTES,
     PROBE_SAFETY_MARGIN,
+    QUIET_LOOKBACK_DAYS,
+    STEADY_TOLERANCE,
+    STEADY_TOLERANCE_FLOOR,
     UPDATE_INTERVAL,
     WATCHDOG_GRACE,
     WATCHDOG_INTERVAL,
@@ -53,7 +58,7 @@ from .const import (
 from .exceptions import YvwAuthError, YvwError
 from .probe import ProbeState, ProbeStore
 from .schedule_store import LearnedStart, ScheduleStore, clock
-from .statistics import async_insert_statistics, statistic_id_for
+from .statistics import async_hourly_litres, async_insert_statistics, statistic_id_for
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +90,23 @@ class YvwData:
     Whether the water ever stopped is the obvious one: two days can use the
     same amount, one of them in bursts with the meter still in between, the
     other by never quite stopping. Only the hours tell them apart.
+    """
+
+    quiet_hours_last_full_day: int | None = None
+    """How many of that day's hours the water was effectively off."""
+
+    hours_since_quiet: float | None = None
+    """Hours between the last quiet hour and the latest hour on record.
+
+    The figure a single day cannot give. A day that began at 9am with a leak
+    still has its quiet morning, so it reads as an ordinary day and says
+    nothing until the day after; counting from the last quiet hour instead
+    notices the same leak as soon as the evening's hours arrive, and keeps
+    counting if it has now been three days, which is a far louder thing to
+    know than that yesterday had no quiet hours in it.
+
+    ``None`` while nothing is stored yet. Capped at the lookback window: past
+    that the answer stops being interesting and the query stops being cheap.
     """
 
 
@@ -627,6 +649,7 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
             self._async_fire_new_readings(added)
 
         data = self._summarise(readings)
+        data = replace(data, hours_since_quiet=await self._async_hours_since_quiet(readings))
         # Tied to the hours having just been recorded, not to the day merely
         # looking complete: `added` is empty when a poll re-reads what is
         # already stored, so a restart re-summarising the same history
@@ -906,6 +929,8 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
         """
         hours = data.last_full_day_hours
         baseline = min(hours)
+        under = self.quiet_under_litres
+        tolerance = max(baseline * STEADY_TOLERANCE, STEADY_TOLERANCE_FLOOR)
         self._async_fire(
             EVENT_DAY_COMPLETE,
             {
@@ -926,8 +951,88 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
                 # noticing rather than the figure itself.
                 "baseline_litres": baseline,
                 "baseline_hours": sum(1 for litres in hours if litres == baseline),
+                # The same three questions asked less literally, which is what
+                # issue 5 was about. `zero_hours` and `baseline_hours` are kept
+                # exactly as they were: the automation in the readme has been
+                # reading them since 1.1.0 and changing what they mean would
+                # alter what people's own automations do without telling them.
+                #
+                # How often the water was effectively off, rather than reading
+                # a true nought.
+                "quiet_hours": sum(1 for litres in hours if litres < under),
+                "quiet_under_litres": under,
+                # How much of the day sat at about the quietest figure. A leak
+                # wanders with pressure and worsens as it goes, so hours either
+                # side of the baseline are the same trickle and counting only
+                # the identical ones undercounts it.
+                "steady_hours": sum(1 for litres in hours if abs(litres - baseline) <= tolerance),
+                "steady_within_litres": round(tolerance, 3),
+                # And the figure a single day cannot give at all.
+                "hours_since_quiet": data.hours_since_quiet,
             },
         )
+
+    @property
+    def portal_tz(self) -> tzinfo:
+        """Return the timezone the portal reports its hours in.
+
+        A day has to be cut where Yarra Valley Water cuts it, not where the
+        server happens to be, or an hour lands in the wrong day and the counts
+        drift by one against the portal's own figures.
+        """
+        return self._portal_tz
+
+    @property
+    def quiet_under_litres(self) -> float:
+        """Return how little water in an hour still counts as the water being off."""
+        return float(
+            self.config_entry.options.get(CONF_QUIET_UNDER_LITRES, DEFAULT_QUIET_UNDER_LITRES)
+        )
+
+    async def _async_hours_since_quiet(self, readings: list[UsageReading]) -> float | None:
+        """Return how long it has been since an hour the water was off.
+
+        Two sources, deliberately. The stored statistics reach back weeks and
+        survive a restart, which a poll's own readings do not; the readings are
+        the newest hours, which the statistics may not have caught up with yet,
+        because recording them is queued and this runs the moment the poll
+        finishes. Asking only the statistics raced that write and sometimes
+        found nothing at all; asking only the readings cannot see past the
+        poll's own window. Where both have an hour the reading wins, being what
+        was just recorded from the portal.
+
+        Measured to the end of the last hour on record, not to now: the portal
+        publishes yesterday, so counting to the present would add however long
+        it has been since the meter last reported and call that water running.
+        """
+        under = self.quiet_under_litres
+        end = dt_util.utcnow()
+        start = end - timedelta(days=QUIET_LOOKBACK_DAYS)
+
+        hours: dict[datetime, float] = dict(
+            await async_hourly_litres(self.hass, self.statistic_id, start, end)
+        )
+        hours.update(
+            (reading.start.astimezone(UTC), reading.litres)
+            for reading in readings
+            if reading.start >= start
+        )
+        if not hours:
+            return None
+
+        ordered = sorted(hours.items())
+        latest = ordered[-1][0]
+        for moment, litres in reversed(ordered):
+            if litres < under:
+                # Both are hour starts, so an hour that was quiet and is also
+                # the latest hour has had nothing follow it: the answer is
+                # nought rather than minus one.
+                return round((latest - moment).total_seconds() / 3600, 1)
+
+        # Nothing quiet in the whole window. The window itself is the answer,
+        # and it is a floor rather than a measurement: say so by returning it
+        # rather than None, which would read as "not known yet".
+        return float(QUIET_LOOKBACK_DAYS * 24)
 
     def _hours_in_day(self, day: date) -> int:
         """Return how many hours that day actually has where the meter is.
@@ -974,10 +1079,16 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
             if last_full_day is not None
             else ()
         )
+        under = self.quiet_under_litres
         return YvwData(
             latest=readings[-1],
             yesterday_complete=(len(by_day.get(yesterday, ())) >= self._hours_in_day(yesterday)),
             last_full_day=last_full_day,
             last_full_day_litres=(sum(full_day_hours) if last_full_day is not None else None),
             last_full_day_hours=full_day_hours,
+            quiet_hours_last_full_day=(
+                sum(1 for litres in full_day_hours if litres < under)
+                if last_full_day is not None
+                else None
+            ),
         )

@@ -252,3 +252,45 @@ EVENT_AUTH_FAILED = f"{DOMAIN}_auth_failed"
 # Fired after every keep-alive attempt, whatever came of it, so the run can be
 # followed without reading a log.
 EVENT_KEEPALIVE = f"{DOMAIN}_keepalive"
+
+
+# How little water in an hour still counts as the water having stopped.
+#
+# Exactly zero was the first answer and it was too strict. A meter that reports
+# 0.4 L for an hour has, for every purpose anyone cares about, stopped: nothing
+# in the house was running, and a figure that small is the meter's own
+# resolution rather than a flow. Holding out for a true zero means a household
+# whose meter never quite reads nothing looks, permanently, like a leak.
+#
+# It is an option because the right figure depends on the meter and the house,
+# and because the person reading it is better placed to judge than this is.
+CONF_QUIET_UNDER_LITRES = "quiet_under_litres"
+DEFAULT_QUIET_UNDER_LITRES = 1.0
+
+# Far enough above the default to be useful on a house with a trickle nobody
+# intends to chase, and not so far that a real baseline disappears into it.
+MAX_QUIET_UNDER_LITRES = 20.0
+
+# How far back to look for the last quiet hour.
+#
+# The figure is only interesting while it is small. Once the water has not
+# stopped for a month, knowing whether it was 31 days or 54 changes nothing
+# that was not already obvious, and reading further costs a longer query every
+# poll for an answer nobody acts on differently.
+QUIET_LOOKBACK_DAYS = 30
+
+# How close to the quietest hour another hour has to be to count as the same
+# trickle. A leak is not a metronome: pressure moves through the day, and a
+# split worsens. Demanding the identical figure hour after hour describes a
+# machine rather than a pipe, which was the substance of issue 5.
+#
+# A fraction rather than a fixed volume, because the point is proportion: 10 L
+# an hour and 10.5 L an hour are plainly the same leak, while 0.5 L and 1.0 L
+# are not plainly anything. The floor keeps the smallest baselines from being
+# held to a tolerance narrower than the meter can resolve.
+STEADY_TOLERANCE = 0.25
+STEADY_TOLERANCE_FLOOR = 0.5
+
+# Returns the per-day quiet-hour counts over a window, so a threshold can be
+# chosen against the house's own history instead of guessed and waited out.
+SERVICE_GET_QUIET_HOURS = "get_quiet_hours"
