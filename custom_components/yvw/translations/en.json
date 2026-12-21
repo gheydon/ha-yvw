@@ -99,7 +99,6 @@
           "keepalive_minutes": "Keep the session alive every",
           "probe_session_timeout": "Measure the session timeout",
           "probe_step_minutes": "Increase the gap by",
-          "include_session_in_diagnostics": "Include the session in diagnostics",
           "quiet_under_litres": "An hour under this many litres counts as the water being off"
         },
         "data_description": {
@@ -107,7 +106,6 @@
           "keepalive_minutes": "Minutes between touching the portal so the sign-in does not lapse. A session has been measured surviving two hours untouched. Lower is safer; higher is quieter but risks needing a new verification code.",
           "probe_session_timeout": "Stretches the gap a little further each time until a session does lapse, which finds the real limit. It ends by costing one verification code, then settles on a safe interval and switches itself off.",
           "probe_step_minutes": "How much longer each measurement waits than the last one that survived. Larger steps reach an answer sooner but bracket it more loosely.",
-          "include_session_in_diagnostics": "Puts your live sign-in into the diagnostics download in the clear, so anyone who reads that file can use your account until the session lapses. Leave off unless someone is helping you debug, and never post such a file publicly.",
           "catchup_hours": "How long to keep looking each day before giving up until tomorrow. A meter that reported only part of a day is not going to finish it, and without a stopping point it would be asked every ten minutes until midnight.",
           "adaptive_start": "Adjusts the start time by half an hour a day based on how each morning goes: earlier when the readings are already waiting on the first attempt, later when it spends more than an hour finding them. Worth leaving on — when readings appear differs between meters and drifts later as more are rolled out.",
           "quiet_under_litres": "Exactly zero is too strict for most meters: a fraction of a litre in an hour means nothing was running. Raise it if your meter always reads a little, and lower it if a real trickle is being missed. Use the Get quiet hours action to try a figure against your own history before settling on it."

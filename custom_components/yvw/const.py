@@ -103,13 +103,6 @@ CONF_STATISTIC_ID = "statistic_id"
 # session is rather than only when it was last touched.
 CONF_SIGNED_IN_AT = "signed_in_at"
 
-# Diagnostics normally redact the session. Turning this on puts it in the file
-# in the clear, which is occasionally the only way to reproduce a problem
-# against a real account — and is why it defaults to off and is announced
-# loudly when it is not.
-CONF_INCLUDE_SESSION = "include_session_in_diagnostics"
-DEFAULT_INCLUDE_SESSION = False
-
 # --- Behaviour --------------------------------------------------------------
 
 # Readings for a day appear the following morning, but not at a time the portal

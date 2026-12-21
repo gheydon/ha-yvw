@@ -27,11 +27,9 @@ from .const import (
     CONF_ACCOUNT_ID,
     CONF_ADDRESS,
     CONF_COOKIES,
-    CONF_INCLUDE_SESSION,
     CONF_METER_SERIAL,
     CONF_SID,
     CONF_STATISTIC_ID,
-    DEFAULT_INCLUDE_SESSION,
 )
 from .coordinator import YvwConfigEntry
 from .exceptions import YvwError
@@ -156,34 +154,6 @@ async def async_get_config_entry_diagnostics(
 
     diagnostics["session"]["portal_clock"] = await coordinator.api.async_probe_session_time()
 
-    if entry.options.get(CONF_INCLUDE_SESSION, DEFAULT_INCLUDE_SESSION):
-        # Deliberate and temporary. Announced loudly rather than tucked away,
-        # because this file is the sort of thing people paste into issues.
-        _LOGGER.warning(
-            "This diagnostics download contains the live Yarra Valley Water session "
-            "cookie in the clear. Anyone who reads it can use the account until the "
-            "session lapses. Do not attach it to a public issue. Turn off "
-            "'Include the session in diagnostics' under Configure to stop"
-        )
-        diagnostics["!!! READ THIS FIRST !!!"] = (
-            "This file contains a LIVE SESSION for the Yarra Valley Water account "
-            "below, in the clear. Anyone who reads it can sign in as you until the "
-            "session expires. Do not post it publicly or attach it to an issue. "
-            "Sign out of MyAccount, or reload this integration, to invalidate it. "
-            "It is here because 'Include the session in diagnostics' is switched "
-            "on under Configure. Turn that off when you no longer need it."
-        )
-        diagnostics["development_session"] = {
-            "warning": "live credential, see above",
-            CONF_SID: entry.data.get(CONF_SID),
-            CONF_ACCOUNT_ID: entry.data.get(CONF_ACCOUNT_ID),
-            "aura_token": aura.token if aura else None,
-            "how_to_use": (
-                "Send this cookie as 'sid' against myaccount.yvw.com.au; the Aura "
-                "token is read fresh from a page load, so it need not be reused."
-            ),
-        }
-
     return diagnostics
 
 
@@ -207,6 +177,29 @@ def _describe_cache(value: Any) -> dict[str, Any]:
         described["parses_as_json"] = True
 
     if isinstance(value, dict | list):
-        described["structure"] = async_redact_data(value, TO_REDACT)
+        described["structure"] = _shape(value)
 
     return described
+
+
+def _shape(value: Any, depth: int = 0) -> Any:
+    """Describe a value's structure without any of its contents.
+
+    Redaction was the wrong tool here. It works from a list of keys known to
+    matter, which is a denylist: the portal's payload is not ours, nobody has
+    catalogued it, and anything sensitive filed under a key that is not on the
+    list passes straight through into a file people attach to public issues.
+    Keys and types answer every question this section exists to answer, and
+    cannot carry a credential whatever the portal decides to put in there.
+    """
+    if depth > 6:
+        # Deep enough to describe anything worth describing, and a guard
+        # against a payload that refers to itself.
+        return "..."
+    if isinstance(value, dict):
+        return {str(key): _shape(item, depth + 1) for key, item in value.items()}
+    if isinstance(value, list):
+        # One sample describes a homogeneous list, which these are; the length
+        # is the part that varies and is reported separately.
+        return [_shape(value[0], depth + 1), f"... {len(value)} items"] if value else []
+    return type(value).__name__

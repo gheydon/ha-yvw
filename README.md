@@ -130,9 +130,6 @@ restart that can reuse the previous one avoids the problem rather than needing
 to survive it. The token carries no expiry of its own and lives as long as the
 session behind it. Both are dropped when the integration is removed.
 
-The CSRF token the portal also requires is not stored at all. It is read from
-the portal on each page load, so it is always current.
-
 When the session eventually lapses, Home Assistant asks you to sign in again —
 email, password and a fresh code — and the new session replaces the old one in
 place. That is the only time your password is needed again.
@@ -535,8 +532,7 @@ inside that and switches itself off.
 It ends by costing one verification code, which is the whole price of the
 measurement, so run it when you are around to sign in again. The result appears
 under **Configure** and in the diagnostics download. Until then the default is
-to touch the session every 10 minutes, well inside Salesforce's shortest
-possible idle timeout.
+to touch the session every hour, which the portal has never objected to.
 
 While measuring, each ping writes a line to the logbook — "session survived 45
 minutes idle, testing 50 minutes next" — so a run can be followed from the
@@ -555,23 +551,6 @@ logger:
 Requests are made with browser headers and at slightly irregular intervals, and
 readings are polled for once a morning in the ordinary case, so the traffic looks
 like somebody keen on checking their water use rather than a script.
-
-## Including the session in diagnostics
-
-**Configure → Include the session in diagnostics.** Off by default, and it
-should stay off unless someone is helping you debug.
-
-Turned on, the diagnostics download carries your **live sign-in session in the
-clear**, so that a problem can be reproduced against a real account. Anyone who
-reads that file can use your account until the session lapses — and diagnostics
-are the sort of thing people paste into public issues without thinking.
-
-When it is on, the file says so in a heading at the top, and Home Assistant logs
-a warning each time a download is taken. If you have shared one, sign out of
-MyAccount to invalidate the session.
-
-Everything else in the file — account number, address, meter serial — is
-redacted whether this is on or off.
 
 ## If the session lapses while you are away
 
@@ -816,11 +795,11 @@ This integration does not want to know anything about you.
 - **Nothing is collected from you by the author.** No usage counts, no install
   pings, no identifiers. If you open an issue, you choose what to put in it.
 
-The one thing to be careful with is the **diagnostics download**. It describes
-your account, with the account number, address, meter serial and session
-redacted, so it is safe to share as it comes. See
-[Including the session in diagnostics](#including-the-session-in-diagnostics)
-before changing that.
+The **diagnostics download** describes your account with the account number,
+address and meter serial redacted, and your sign-in session is not in it at
+all — not redacted, not optional, not there. Nor is the cached portal payload's
+contents: the file reports its shape, the keys and the types, and nothing
+filed under them. So it is safe to attach to an issue as it comes.
 
 Nothing here can be taken on trust, and it should not be: the source is short,
 and every outbound request is made in `aura.py` and `auth.py`. Reading them is

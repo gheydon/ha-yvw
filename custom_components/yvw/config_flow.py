@@ -46,7 +46,6 @@ from .const import (
     CONF_CATCHUP_FROM_HOUR,
     CONF_CATCHUP_HOURS,
     CONF_COOKIES,
-    CONF_INCLUDE_SESSION,
     CONF_KEEPALIVE_MINUTES,
     CONF_METER_SERIAL,
     CONF_PROBE_ENABLED,
@@ -57,7 +56,6 @@ from .const import (
     DEFAULT_ADAPTIVE_START,
     DEFAULT_CATCHUP_FROM_HOUR,
     DEFAULT_CATCHUP_HOURS,
-    DEFAULT_INCLUDE_SESSION,
     DEFAULT_KEEPALIVE_MINUTES,
     DEFAULT_PROBE_STEP_MINUTES,
     DEFAULT_QUIET_UNDER_LITRES,
@@ -382,7 +380,6 @@ class YvwOptionsFlow(OptionsFlow):
                     CONF_KEEPALIVE_MINUTES: int(user_input[CONF_KEEPALIVE_MINUTES]),
                     CONF_PROBE_ENABLED: user_input[CONF_PROBE_ENABLED],
                     CONF_PROBE_STEP_MINUTES: int(user_input[CONF_PROBE_STEP_MINUTES]),
-                    CONF_INCLUDE_SESSION: user_input[CONF_INCLUDE_SESSION],
                     CONF_CATCHUP_FROM_HOUR: int(user_input[CONF_CATCHUP_FROM_HOUR]),
                     CONF_CATCHUP_HOURS: int(user_input[CONF_CATCHUP_HOURS]),
                     CONF_ADAPTIVE_START: user_input[CONF_ADAPTIVE_START],
@@ -456,10 +453,6 @@ class YvwOptionsFlow(OptionsFlow):
                         unit_of_measurement="minutes",
                     )
                 ),
-                vol.Required(
-                    CONF_INCLUDE_SESSION,
-                    default=options.get(CONF_INCLUDE_SESSION, DEFAULT_INCLUDE_SESSION),
-                ): bool,
             }
         )
         return self.async_show_form(

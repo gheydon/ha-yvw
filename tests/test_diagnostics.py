@@ -24,7 +24,6 @@ from custom_components.yvw.aura import AuraContext
 from custom_components.yvw.const import (
     CONF_ACCOUNT_ID,
     CONF_ADDRESS,
-    CONF_INCLUDE_SESSION,
     CONF_METER_SERIAL,
     CONF_SID,
     DOMAIN,
@@ -79,10 +78,17 @@ async def _setup(hass: HomeAssistant, options: dict | None = None) -> MockConfig
     return entry
 
 
-async def test_the_session_is_withheld_by_default(
+async def test_the_session_is_never_in_the_file(
     recorder_mock: Recorder, hass: HomeAssistant, custom_integration
 ) -> None:
-    """Diagnostics get attached to public issues, so this must be opt-in."""
+    """There is no setting that puts it there, which is the point.
+
+    It used to be available behind an option that defaulted to off, announced
+    with warnings. That was not enough: these files get attached to public
+    issues, and a warning aimed at whoever downloads it does nothing about
+    whoever reads it afterwards. Anyone holding a live sid can use the account
+    until the session lapses, so the only safe amount in the file is none.
+    """
     entry = await _setup(hass)
 
     result = await async_get_config_entry_diagnostics(hass, entry)
@@ -91,24 +97,28 @@ async def test_the_session_is_withheld_by_default(
     assert "development_session" not in result
 
 
-async def test_the_session_is_included_when_asked_for(
+async def test_no_option_can_put_the_session_back(
     recorder_mock: Recorder, hass: HomeAssistant, custom_integration
 ) -> None:
-    """Turning it on is deliberate, and the file says so at the top."""
-    entry = await _setup(hass, {CONF_INCLUDE_SESSION: True})
+    """An entry carrying the old option must not be honoured.
+
+    Removing it from the schema stops it being set, but an entry configured
+    before this still has it stored until its options are next saved.
+    """
+    entry = await _setup(hass, {"include_session_in_diagnostics": True})
 
     result = await async_get_config_entry_diagnostics(hass, entry)
 
-    assert result["development_session"][CONF_SID] == SID
-    warning = next(key for key in result if "READ THIS FIRST" in key)
-    assert "LIVE SESSION" in result[warning]
+    assert SID not in repr(result)
+    assert "development_session" not in result
+    assert not [key for key in result if "READ THIS FIRST" in key]
 
 
-async def test_the_account_details_are_redacted_either_way(
+async def test_the_account_details_are_redacted(
     recorder_mock: Recorder, hass: HomeAssistant, custom_integration
 ) -> None:
-    """Whatever the setting, personal details stay out of the file."""
-    entry = await _setup(hass, {CONF_INCLUDE_SESSION: True})
+    """Personal details stay out of the file."""
+    entry = await _setup(hass)
 
     result = await async_get_config_entry_diagnostics(hass, entry)
 
