@@ -1496,10 +1496,12 @@ async def test_the_start_time_entity_shows_what_was_learned(
     recorder_mock: Recorder, hass: HomeAssistant, custom_integration
 ) -> None:
     """The learned time is the one actually in use, so it is the one shown."""
-    from custom_components.yvw.schedule_store import ScheduleStore
+    from custom_components.yvw.stores import async_load_stores
 
-    schedule = ScheduleStore(hass)
-    await schedule.async_load()
+    # Taken from the shared stores rather than patched in, because loading them
+    # here caches them and the entry's own setup then reuses these. That also
+    # exercises the sharing instead of working around it.
+    schedule = (await async_load_stores(hass)).schedule
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={
@@ -1516,7 +1518,6 @@ async def test_the_start_time_entity_shows_what_was_learned(
 
     with (
         patch("custom_components.yvw.YvwApi", return_value=StubApi(hourly(24))),
-        patch("custom_components.yvw.ScheduleStore", return_value=schedule),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -1537,10 +1538,12 @@ async def test_the_start_time_is_a_number_so_it_can_be_graphed(
     the sensor is for. So the state is hours after midnight and the readable
     form is an attribute.
     """
-    from custom_components.yvw.schedule_store import ScheduleStore
+    from custom_components.yvw.stores import async_load_stores
 
-    schedule = ScheduleStore(hass)
-    await schedule.async_load()
+    # Taken from the shared stores rather than patched in, because loading them
+    # here caches them and the entry's own setup then reuses these. That also
+    # exercises the sharing instead of working around it.
+    schedule = (await async_load_stores(hass)).schedule
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={
@@ -1558,7 +1561,6 @@ async def test_the_start_time_is_a_number_so_it_can_be_graphed(
 
     with (
         patch("custom_components.yvw.YvwApi", return_value=StubApi(hourly(24))),
-        patch("custom_components.yvw.ScheduleStore", return_value=schedule),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()

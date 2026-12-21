@@ -49,6 +49,22 @@ def entry(**kwargs) -> MockConfigEntry:
     )
 
 
+def _second_entry() -> MockConfigEntry:
+    """A second property on the same login, as the readme tells people to add."""
+    return MockConfigEntry(
+        version=2,
+        domain=DOMAIN,
+        title="2 Other St, Elsewhere, Vic, 3001",
+        unique_id="9876543210",
+        data={
+            CONF_SID: "session",
+            CONF_ACCOUNT_ID: "9876543210",
+            CONF_METER_SERIAL: "YAW0000002",
+            CONF_ADDRESS: "2 Other St, Elsewhere, Vic, 3001",
+        },
+    )
+
+
 def readings() -> list[UsageReading]:
     start = datetime(2026, 8, 20, 0, 0, tzinfo=MELBOURNE)
     return [
@@ -151,11 +167,13 @@ async def test_removing_an_entry_forgets_its_measurement(
 ) -> None:
     """Measurements are keyed by entry, so a removed one would linger forever."""
     from custom_components.yvw.probe import ProbeStore
+    from custom_components.yvw.stores import async_load_stores
 
     config_entry = entry()
     await _setup(hass, config_entry)
-    store = ProbeStore(hass)
-    await store.async_load()
+    # Through the shared store, because that is now the only way anything
+    # writes: a second instance would be the very bug this guards against.
+    store = (await async_load_stores(hass)).probe
     await store.async_record_survived(config_entry.entry_id, 25)
 
     assert await hass.config_entries.async_remove(config_entry.entry_id)
@@ -220,3 +238,92 @@ async def test_changing_an_option_still_reloads(
         await hass.async_block_till_done()
 
     reload.assert_called_once()
+
+
+async def test_the_stores_are_shared_between_entries(
+    recorder_mock: Recorder, hass: HomeAssistant, custom_integration
+) -> None:
+    """One instance per file, however many properties are configured.
+
+    Each store keeps a dictionary keyed by entry and saves the whole thing. An
+    instance only knows what it loaded plus what it has been told, so two of
+    them take turns writing each other's entries out of existence.
+    """
+    from custom_components.yvw.stores import async_load_stores
+
+    await _setup(hass, entry())
+    first = await async_load_stores(hass)
+
+    await _setup(hass, _second_entry())
+    second = await async_load_stores(hass)
+
+    assert first is second
+    assert first.contexts is second.contexts
+    assert first.probe is second.probe
+    assert first.schedule is second.schedule
+
+
+async def test_a_second_property_does_not_write_over_the_first(
+    recorder_mock: Recorder, hass: HomeAssistant, custom_integration
+) -> None:
+    """The order that used to lose data: write, write, write again.
+
+    The second entry's instance loaded after the first had saved, so it knew
+    both. The first's did not, and its next save put the file back to only
+    itself — taking the second property's measurement with it, for good, after
+    a restart.
+    """
+    from custom_components.yvw.probe import ProbeStore
+    from custom_components.yvw.stores import async_load_stores
+
+    one = entry()
+    await _setup(hass, one)
+    # Fetched as each entry's own setup fetches it, which is the whole point:
+    # these have to be the same object, not two copies of the same file.
+    first = (await async_load_stores(hass)).probe
+    two = _second_entry()
+    await _setup(hass, two)
+    second = (await async_load_stores(hass)).probe
+
+    await first.async_record_survived(one.entry_id, 25)
+    await second.async_record_survived(two.entry_id, 40)
+    # The write that used to do the damage: the older copy saving again.
+    await first.async_record_survived(one.entry_id, 30)
+
+    fresh = ProbeStore(hass)
+    await fresh.async_load()
+    assert fresh.get(one.entry_id).survived_minutes == 30
+    assert fresh.get(two.entry_id).survived_minutes == 40
+
+
+async def test_removing_one_property_leaves_the_other_alone(
+    recorder_mock: Recorder, hass: HomeAssistant, custom_integration
+) -> None:
+    """And the removed one stays removed.
+
+    Forgetting through a freshly loaded instance, as this once did, dropped the
+    entry from that copy only. Every live instance still held it, and the next
+    save from any of them wrote it back out — token included — for an entry the
+    user had deleted.
+    """
+    from custom_components.yvw.probe import ProbeStore
+    from custom_components.yvw.stores import async_load_stores
+
+    one = entry()
+    await _setup(hass, one)
+    two = _second_entry()
+    await _setup(hass, two)
+
+    probe = (await async_load_stores(hass)).probe
+    await probe.async_record_survived(one.entry_id, 25)
+    await probe.async_record_survived(two.entry_id, 40)
+
+    assert await hass.config_entries.async_remove(two.entry_id)
+    await hass.async_block_till_done()
+    # A later save from whatever is still running must not resurrect it.
+    await probe.async_record_survived(one.entry_id, 35)
+
+    fresh = ProbeStore(hass)
+    await fresh.async_load()
+    assert fresh.get(one.entry_id).survived_minutes == 35
+    assert fresh.get(two.entry_id).survived_minutes == 0

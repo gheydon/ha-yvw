@@ -21,13 +21,11 @@ from .const import (
     CONF_SIGNED_IN_AT,
     PORTAL_TIMEZONE,
 )
-from .context_store import ContextStore
 from .coordinator import YvwConfigEntry, YvwCoordinator
 from .migrate import async_rekey_on_account
-from .probe import ProbeStore
-from .schedule_store import ScheduleStore
 from .services import async_setup_services
 from .statistics import statistic_id_in
+from .stores import async_load_stores
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,6 +41,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     work out why it is not.
     """
     async_setup_services(hass)
+    # Loaded here rather than per entry, because one instance of each is the
+    # whole point: see stores.py. This runs once, before any entry, so nothing
+    # can race to build them.
+    await async_load_stores(hass)
     return True
 
 
@@ -50,8 +52,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool:
     """Set up Yarra Valley Water from a config entry."""
     # A dedicated session keeps the portal's cookies out of the shared jar.
     session = async_create_clientsession(hass)
-    contexts = ContextStore(hass)
-    await contexts.async_load()
+    stores = await async_load_stores(hass)
+    contexts = stores.contexts
 
     async def _remember(aura) -> None:
         await contexts.async_save(entry.entry_id, aura)
@@ -79,11 +81,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> bool:
     if portal_tz is None:  # pragma: no cover - the tz database always has this
         raise RuntimeError(f"Unknown timezone {PORTAL_TIMEZONE}")
 
-    probe = ProbeStore(hass)
-    await probe.async_load()
-
-    schedule = ScheduleStore(hass)
-    await schedule.async_load()
+    probe = stores.probe
+    schedule = stores.schedule
 
     coordinator = YvwCoordinator(
         hass,
@@ -153,15 +152,15 @@ async def _async_reload_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> Non
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: YvwConfigEntry) -> None:
-    """Forget anything kept for an entry being removed."""
-    probe = ProbeStore(hass)
-    await probe.async_load()
-    await probe.async_forget(entry.entry_id)
+    """Forget anything kept for an entry being removed.
 
-    contexts = ContextStore(hass)
-    await contexts.async_load()
-    await contexts.async_forget(entry.entry_id)
-
-    schedule = ScheduleStore(hass)
-    await schedule.async_load()
-    await schedule.async_forget(entry.entry_id)
+    Through the shared stores, so that the entry is forgotten by the instances
+    the remaining entries are using. Loading a second instance here, as this
+    once did, dropped the entry from that copy and left every live one still
+    holding it — and the next save from any of those wrote it back out, token
+    and all, for an entry the user had deleted.
+    """
+    stores = await async_load_stores(hass)
+    await stores.probe.async_forget(entry.entry_id)
+    await stores.contexts.async_forget(entry.entry_id)
+    await stores.schedule.async_forget(entry.entry_id)
