@@ -436,6 +436,20 @@ true nought means a house whose meter never quite rests looks permanently like
 a leak. Raise it if yours reads a little, lower it if a real trickle is slipping
 past.
 
+How far apart two houses can be is worth seeing before trusting any figure here.
+Counting runs of consecutive hours with any flow at all, one meter over 82 days:
+
+| run length | 1 | 2 | 3 | 4 | 5–9 | 10+ |
+| --- | --- | --- | --- | --- | --- | --- |
+| times seen | 158 | 58 | 36 | 19 | 44 | 29 |
+
+That house goes 18 hours at a stretch without the meter stopping, so `above: 36`
+leaves room and `above: 15` would fire most days. Another, reported on issue 5,
+never drops below three quiet hours in a day — there 15 is worth a look and 36
+would never arrive at all. The same number means opposite things in the two,
+which is why this section has an action for reading your own history and not a
+recommended figure.
+
 #### The whole day's shape
 
 `yvw_day_complete` carries the hours themselves, for anything the sensors do not
@@ -494,6 +508,37 @@ What this cannot know is whether the water was *wanted*. A rainwater tank
 topping up overnight, a long irrigation cycle, a recirculating pump, a pool, or
 an evaporative cooler running through a hot night all leave the same signature,
 and so does a party.
+
+What it will not notice is a leak of **less than about a litre an hour**, and
+that is a floor rather than a matter of tuning. Every hour arrives as a whole
+number of litres, so a litre is the smallest thing an hour can say, and water
+moving more slowly than that cannot fill one.
+
+Which of two things then happens is not known here, and the portal does not say.
+Either the remainder carries, so half a litre an hour accrues and surfaces as
+`0,1,0,1,0,1` — twelve quiet hours in the day, exactly the shape of a household
+asleep. Or each hour is rounded on its own and the remainder is dropped, so the
+same leak reads as zeros throughout. The first is the usual way a meter register
+works and is what the readings look like, but it is inference and not something
+confirmed. The outcome is the same either way: the rules in this section count
+quiet hours, a sub-litre leak leaves plenty of them, and the day reads as a
+healthy one.
+
+At about a litre an hour and above there is something in every hour, no hour is
+quiet, and the rules do see it. That is also why `hours_since_quiet` is worth
+more than the per-hour figures: above the floor a leak shows as hour after hour
+with something in it, whether or not any single hour looks like much.
+
+For some meters the floor sits higher still. A litre an hour is what the
+*readings* can carry; whether a trickle that slow turns the meter at all is a
+property of the meter, and every flow meter has a rate below which it does not
+start. So take a litre an hour as the best this can manage rather than a promise.
+
+What that band costs is worth knowing before losing sleep over it. A litre an
+hour is 8.8 kL a year — around $34 at the current first-step rate — and that one
+is caught. Half a litre an hour is 4.4 kL and about $17, and that one hides. So
+what escapes is the cheap end, which is not the same as nothing: a drip that
+worsens starts its life down there and is only found on the way up.
 
 **This is not leak detection.** It is a guess made from twenty-four numbers a
 day, with no idea where the water went or whether anything is wrong at all, and
