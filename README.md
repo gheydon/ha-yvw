@@ -263,6 +263,11 @@ for a garden watered hard on a few days of the month the daily reading can
 overstate the bill by a quarter. So each hour is priced against the water its
 own billing period had already used, which is what the portal's bills are for.
 
+The length of a period is read off the bill rather than assumed. The pricing
+handbook says one runs 85 to 95 days, but real bills come in outside that — 84
+days and 102 days have both been seen on one account — and since the step
+thresholds scale with the length, guessing it misprices everything inside.
+
 Two things follow from that. The period still open has no bill yet, so its
 length is taken from the date the portal expects to read the meter next; when
 the real bill lands and names a different date, the period changes length and

@@ -362,3 +362,63 @@ async def test_a_portal_error_while_reading_bills_is_not_fatal(portal_tz) -> Non
             raise YvwApiError("the portal said no")
 
     assert await YvwApi(Failing(), portal_tz).async_get_billing_periods("1234567890") == []
+
+
+async def test_the_portals_own_day_count_is_used_when_it_gives_one(portal_tz) -> None:
+    """It is what the bill was worked out from, so it settles any argument."""
+    client = StubClient(
+        [billed([{"invoiceStartDate": "2026-07-31", "invoiceEndDate": "2026-11-03",
+                  "numberOfDays": 95}])]
+    )
+    period = (await YvwApi(client, portal_tz).async_get_billing_periods("1234567890"))[0]
+
+    assert period.stated_days == 95
+    assert period.days == 95
+
+
+async def test_a_disagreement_goes_the_portals_way(portal_tz) -> None:
+    """Never seen, but the dates are the derived figure and the count is not."""
+    client = StubClient(
+        [billed([{"invoiceStartDate": "2026-07-31", "invoiceEndDate": "2026-11-03",
+                  "numberOfDays": 90}])]
+    )
+    period = (await YvwApi(client, portal_tz).async_get_billing_periods("1234567890"))[0]
+
+    assert period.days == 90, "the portal said 90 where the dates give 95"
+
+
+@pytest.mark.parametrize("nonsense", [None, "", "ninety", 0, -5, True, {"days": 95}])
+async def test_an_unusable_day_count_falls_back_to_the_dates(portal_tz, nonsense: object) -> None:
+    client = StubClient(
+        [billed([{"invoiceStartDate": "2026-07-31", "invoiceEndDate": "2026-11-03",
+                  "numberOfDays": nonsense}])]
+    )
+    period = (await YvwApi(client, portal_tz).async_get_billing_periods("1234567890"))[0]
+
+    assert period.days == 95
+
+
+async def test_real_periods_are_not_all_a_quarter_long(portal_tz) -> None:
+    """Four consecutive bills from a real account.
+
+    The handbook says a reading period runs 85 to 95 days. These include an 84
+    and a 102, which is why the length is read off the bill rather than assumed
+    — the step thresholds scale with it, so guessing the length misprices
+    everything in the period.
+    """
+    client = StubClient(
+        [billed([
+            {"invoiceStartDate": "2026-07-31", "invoiceEndDate": "2026-11-03", "numberOfDays": 95},
+            {"invoiceStartDate": "2026-05-05", "invoiceEndDate": "2026-07-31", "numberOfDays": 87},
+            {"invoiceStartDate": "2026-02-10", "invoiceEndDate": "2026-05-05", "numberOfDays": 84},
+            {"invoiceStartDate": "2025-10-31", "invoiceEndDate": "2026-02-10", "numberOfDays": 102},
+        ])]
+    )
+
+    periods = await YvwApi(client, portal_tz).async_get_billing_periods("1234567890")
+
+    assert [period.days for period in periods] == [102, 84, 87, 95]
+    # Each period opens where the one before it closed, with no gap and no overlap.
+    assert all(
+        earlier.end == later.start for earlier, later in pairwise(periods)
+    ), "the periods should chain"

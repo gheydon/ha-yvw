@@ -85,16 +85,25 @@ class BillingPeriod:
     why `days` is a plain subtraction rather than one more than it.
 
     The length matters as much as the dates. Yarra Valley Water sets the first
-    step at 440 litres times the days in the period, so a 95-day quarter is
-    allowed more at the cheapest rate than an 85-day one.
+    step at 440 litres times the days in the period, so a long quarter is
+    allowed more at the cheapest rate than a short one. The handbook says a
+    period runs 85 to 95 days; real bills on a real account have come in at 84
+    and at 102, so the length is taken from the bill rather than assumed.
+
+    `stated_days` is the portal's own count where it gave one. It has agreed
+    with the subtraction everywhere it has been seen, but it is what the bill
+    was worked out from, so it wins if they ever part company.
     """
 
     start: date
     end: date
+    stated_days: int | None = None
 
     @property
     def days(self) -> int:
         """How many days of water the period covers."""
+        if self.stated_days:
+            return self.stated_days
         return (self.end - self.start).days
 
     def covers(self, day: date) -> bool:
@@ -269,7 +278,19 @@ class YvwApi:
             end = _as_date(bill.get("invoiceEndDate"))
             if start is None or end is None or end <= start:
                 continue
-            periods.append(BillingPeriod(start=start, end=end))
+            period = BillingPeriod(
+                start=start, end=end, stated_days=_as_day_count(bill.get("numberOfDays"))
+            )
+            if period.stated_days and period.stated_days != (end - start).days:
+                _LOGGER.debug(
+                    "The portal counts %s days between %s and %s where the dates give %s; "
+                    "going with the portal, which is what the bill was worked out from",
+                    period.stated_days,
+                    start,
+                    end,
+                    (end - start).days,
+                )
+            periods.append(period)
 
         periods.sort(key=lambda period: period.start)
         _LOGGER.debug("The portal has billed %s periods", len(periods))
@@ -455,6 +476,17 @@ def account_ids_in(value: object) -> list[str]:
     # dict.fromkeys keeps the portal's own ordering, which puts the currently
     # selected account first.
     return list(dict.fromkeys(found))
+
+
+def _as_day_count(value: object) -> int | None:
+    """Read the portal's own count of the days a period covered."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        return None
+    return days if days > 0 else None
 
 
 def _as_date(value: object) -> date | None:
