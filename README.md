@@ -512,17 +512,27 @@ and so does a party.
 What it will not notice is a leak of **less than about a litre an hour**, and
 that is a floor rather than a matter of tuning. Every hour arrives as a whole
 number of litres, so a litre is the smallest thing an hour can say, and water
-moving more slowly than that cannot fill one.
+moving more slowly than that cannot fill one. The portal holds nothing finer: the
+only other figure it gives for an hour is the same number written in kilolitres.
 
-Which of two things then happens is not known here, and the portal does not say.
-Either the remainder carries, so half a litre an hour accrues and surfaces as
+Which of two things then happens is not settled, though the evidence leans. Either
+the remainder carries, so half a litre an hour accrues and surfaces as
 `0,1,0,1,0,1` — twelve quiet hours in the day, exactly the shape of a household
-asleep. Or each hour is rounded on its own and the remainder is dropped, so the
-same leak reads as zeros throughout. The first is the usual way a meter register
-works and is what the readings look like, but it is inference and not something
-confirmed. The outcome is the same either way: the rules in this section count
-quiet hours, a sub-litre leak leaves plenty of them, and the day reads as a
-healthy one.
+asleep. Or each hour is rounded on its own and the remainder dropped, so the same
+leak reads as zeros throughout.
+
+Asking the portal for the same eleven days by hour and by day gives totals that
+agree to the litre on all eleven, over days ranging from 169 L to 960 L. Dropping
+half a litre an hour would cost several litres on a day with twenty active hours
+in it, so nothing is going missing between those two views. It stops short of
+proof: if the daily figure is itself the hourly ones added up, their agreement
+says nothing about what happened before either was written. The bill is the only
+figure read anywhere else, and comparing a whole period against the hours that
+make it up is the test still outstanding.
+
+The outcome is the same either way, which is the part worth having: the rules in
+this section count quiet hours, a sub-litre leak leaves plenty of them, and the
+day reads as a healthy one.
 
 At about a litre an hour and above there is something in every hour, no hour is
 quiet, and the rules do see it. That is also why `hours_since_quiet` is worth
