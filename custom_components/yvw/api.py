@@ -25,6 +25,7 @@ from .const import (
     CONTROLLER_USAGE,
     MAX_HISTORY_DAYS,
     METHOD_GET_ACCOUNT,
+    METHOD_GET_BILLED_USAGE,
     METHOD_GET_USAGE,
     SESSION_TIME_URL,
     STATUS_ACTUAL,
@@ -75,6 +76,33 @@ class AccountSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class BillingPeriod:
+    """One meter reading period, as the portal reports it on a bill.
+
+    `start` is the day the meter was read to open the period and `end` the day
+    it was read to close it, so the water counted is what went through between
+    those reads: the dates after `start`, up to and including `end`. That is
+    why `days` is a plain subtraction rather than one more than it.
+
+    The length matters as much as the dates. Yarra Valley Water sets the first
+    step at 440 litres times the days in the period, so a 95-day quarter is
+    allowed more at the cheapest rate than an 85-day one.
+    """
+
+    start: date
+    end: date
+
+    @property
+    def days(self) -> int:
+        """How many days of water the period covers."""
+        return (self.end - self.start).days
+
+    def covers(self, day: date) -> bool:
+        """Whether water used on `day` is billed in this period."""
+        return self.start < day <= self.end
+
+
+@dataclass(frozen=True)
 class AccountInfo:
     """The details of a water account needed to poll it."""
 
@@ -82,6 +110,7 @@ class AccountInfo:
     address: str
     meter_serial: str | None
     has_usage: bool
+    next_meter_read: date | None = None
 
 
 class YvwApi:
@@ -202,7 +231,49 @@ class YvwApi:
             address=(account.get("location") or {}).get("address") or account_id,
             meter_serial=meter_serial,
             has_usage=bool(account.get("hasUsage")),
+            next_meter_read=_as_date(account.get("nextMeterReadDate")),
         )
+
+    async def async_get_billing_periods(self, account_id: str) -> list[BillingPeriod]:
+        """Return the meter reading periods the portal has billed, oldest first.
+
+        Only the closed ones: the period in progress has no bill yet, and the
+        date it will close is `next_meter_read` on the account instead.
+
+        A portal that answers this in a shape not seen here gives back nothing
+        rather than raising. Water costs are a convenience built on top of the
+        readings, and failing to price them is not a reason to fail the poll
+        that fetched them.
+        """
+        try:
+            value = await self._client.async_invoke(
+                CONTROLLER_USAGE, METHOD_GET_BILLED_USAGE, {"accountId": account_id}
+            )
+        except YvwApiError as err:
+            _LOGGER.debug("Could not read the billed periods: %s", err)
+            return []
+
+        response = (value or {}).get("billedUsageResponse") or {}
+        bills = response.get("bills")
+        if not isinstance(bills, list):
+            _LOGGER.debug(
+                "The billed usage response held no list of bills (%s)", _describe(value)
+            )
+            return []
+
+        periods: list[BillingPeriod] = []
+        for bill in bills:
+            if not isinstance(bill, dict):
+                continue
+            start = _as_date(bill.get("invoiceStartDate"))
+            end = _as_date(bill.get("invoiceEndDate"))
+            if start is None or end is None or end <= start:
+                continue
+            periods.append(BillingPeriod(start=start, end=end))
+
+        periods.sort(key=lambda period: period.start)
+        _LOGGER.debug("The portal has billed %s periods", len(periods))
+        return periods
 
     async def async_ping(self, account_id: str) -> None:
         """Make a cheap authenticated call to keep the session from idling out."""
@@ -384,6 +455,34 @@ def account_ids_in(value: object) -> list[str]:
     # dict.fromkeys keeps the portal's own ordering, which puts the currently
     # selected account first.
     return list(dict.fromkeys(found))
+
+
+def _as_date(value: object) -> date | None:
+    """Read a date the portal reported, in whichever shape it used."""
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, (int, float)):
+        # Salesforce hands out epoch milliseconds in some payloads.
+        try:
+            return datetime.fromtimestamp(float(value) / 1000, tz=UTC).date()
+        except (OverflowError, OSError, ValueError):
+            return None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        pass
+    for pattern in ("%d %b %Y", "%d/%m/%Y", "%d %B %Y"):
+        try:
+            return datetime.strptime(text, pattern).date()
+        except ValueError:
+            continue
+    _LOGGER.debug("Could not read %r as a date", text)
+    return None
 
 
 def _is_account_id(value: object) -> bool:

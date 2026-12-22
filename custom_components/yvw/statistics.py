@@ -122,7 +122,7 @@ async def async_insert_statistics(
     repair_from = await _async_first_disagreement(hass, statistic_id, ordered)
 
     if repair_from is not None:
-        running_sum, last_start = await _async_total_before(hass, statistic_id, repair_from)
+        running_sum, last_start = await async_total_before(hass, statistic_id, repair_from)
         _LOGGER.warning(
             "Rewriting %s from %s: the stored history disagrees with the portal there",
             statistic_id,
@@ -225,7 +225,7 @@ async def _async_first_disagreement(
     return None
 
 
-async def _async_total_before(
+async def async_total_before(
     hass: HomeAssistant, statistic_id: str, moment: datetime
 ) -> tuple[float, float | None]:
     """Return the running total and hour immediately before a point in time."""

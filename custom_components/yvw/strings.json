@@ -99,7 +99,8 @@
           "keepalive_minutes": "Keep the session alive every",
           "probe_session_timeout": "Measure the session timeout",
           "probe_step_minutes": "Increase the gap by",
-          "quiet_under_litres": "An hour under this many litres counts as the water being off"
+          "quiet_under_litres": "An hour under this many litres counts as the water being off",
+          "customer_type": "What the water costs"
         },
         "data_description": {
           "catchup_from_hour": "Where to begin looking for yesterday's readings before anything has been learned. Once a few mornings have been watched, the learned time is used instead unless learning is switched off.",
@@ -108,7 +109,8 @@
           "probe_step_minutes": "How much longer each measurement waits than the last one that survived. Larger steps reach an answer sooner but bracket it more loosely.",
           "catchup_hours": "How long to keep looking each day before giving up until tomorrow. A meter that reported only part of a day is not going to finish it, and without a stopping point it would be asked every ten minutes until midnight.",
           "adaptive_start": "Adjusts the start time by half an hour a day based on how each morning goes: earlier when the readings are already waiting on the first attempt, later when it spends more than an hour finding them. Worth leaving on — when readings appear differs between meters and drifts later as more are rolled out.",
-          "quiet_under_litres": "Exactly zero is too strict for most meters: a fraction of a litre in an hour means nothing was running. Raise it if your meter always reads a little, and lower it if a real trickle is being missed. Use the Get quiet hours action to try a figure against your own history before settling on it."
+          "quiet_under_litres": "Exactly zero is too strict for most meters: a fraction of a litre in an hour means nothing was running. Raise it if your meter always reads a little, and lower it if a real trickle is being missed. Use the Get quiet hours action to try a figure against your own history before settling on it.",
+          "customer_type": "Which rates price this address. Yarra Valley Water charges water-only customers less per kilolitre than those it also takes sewage from, and the two differ by about a quarter, so nothing is priced until you say which applies. Choosing one adds a cost series you can set as the Water dashboard's cost statistic. Usage charges only: the fixed service charges are not water through the meter and are left out."
         }
       }
     }
@@ -139,6 +141,15 @@
     },
     "entry_not_loaded": {
       "message": "{title} is not loaded, so its readings cannot be asked for. Check the integration has started, and that the session has not lapsed."
+    }
+  },
+  "selector": {
+    "customer_type": {
+      "options": {
+        "not_priced": "Do not price it",
+        "water_and_sewer": "Water and sewerage",
+        "water_only": "Water only"
+      }
     }
   }
 }

@@ -18,7 +18,7 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
 
-from custom_components.yvw.api import AccountInfo, UsageReading
+from custom_components.yvw.api import AccountInfo, BillingPeriod, UsageReading
 from custom_components.yvw.const import (
     CATCHUP_RETRY,
     CONF_ACCOUNT_ID,
@@ -26,6 +26,7 @@ from custom_components.yvw.const import (
     CONF_ADDRESS,
     CONF_CATCHUP_FROM_HOUR,
     CONF_CATCHUP_HOURS,
+    CONF_CUSTOMER_TYPE,
     CONF_KEEPALIVE_MINUTES,
     CONF_METER_SERIAL,
     CONF_PROBE_ENABLED,
@@ -49,6 +50,7 @@ from custom_components.yvw.const import (
 from custom_components.yvw.coordinator import YvwCoordinator, YvwData
 from custom_components.yvw.exceptions import YvwAuthError, YvwError
 from custom_components.yvw.probe import ProbeState, ProbeStore
+from custom_components.yvw.tariff import CustomerType
 
 MELBOURNE = ZoneInfo("Australia/Melbourne")
 ACCOUNT = "1234567890"
@@ -76,6 +78,9 @@ class StubApi:
         self.meter_serial = meter_serial
         self.readings_by_meter = readings_by_meter or {}
         self.meters_asked: list[str] = []
+        self.billing_periods: list[BillingPeriod] = []
+        self.next_meter_read: date | None = None
+        self.bills_asked = 0
 
     async def async_get_hourly_usage(self, account_id, meter_serial, start_date, end_date):
         self.windows.append((start_date, end_date))
@@ -91,8 +96,16 @@ class StubApi:
         if self.account_error:
             raise self.account_error
         return AccountInfo(
-            account_id=account_id, address=ADDRESS, meter_serial=self.meter_serial, has_usage=True
+            account_id=account_id,
+            address=ADDRESS,
+            meter_serial=self.meter_serial,
+            has_usage=True,
+            next_meter_read=self.next_meter_read,
         )
+
+    async def async_get_billing_periods(self, account_id: str) -> list[BillingPeriod]:
+        self.bills_asked += 1
+        return list(self.billing_periods)
 
     async def async_ping(self, account_id: str) -> None:
         self.pings += 1
@@ -1860,3 +1873,121 @@ async def test_the_account_is_only_asked_when_the_window_comes_back_empty(
 
     assert api.accounts_asked == 0
     assert api.meters_asked == [METER]
+
+
+async def _cost_rows(hass: HomeAssistant, statistic_id: str) -> list[dict]:
+    from homeassistant.components.recorder.statistics import statistics_during_period
+    from pytest_homeassistant_custom_component.components.recorder.common import (
+        async_wait_recording_done,
+    )
+
+    await async_wait_recording_done(hass)
+    stats = await hass.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        dt_util.utc_from_timestamp(0),
+        None,
+        {statistic_id},
+        "hour",
+        None,
+        {"state", "sum"},
+    )
+    return stats.get(statistic_id, [])
+
+
+def _priced_api() -> StubApi:
+    """An account whose water falls inside a known, closed billing period."""
+    api = StubApi(hours_ending_now([500.0] * 6))
+    today = dt_util.now(MELBOURNE).date()
+    api.billing_periods = [
+        BillingPeriod(start=today - timedelta(days=60), end=today + timedelta(days=30))
+    ]
+    api.next_meter_read = today + timedelta(days=30)
+    return api
+
+
+async def test_water_is_not_priced_until_a_customer_type_is_chosen(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """The two tariffs are a quarter apart, so the default guesses at neither.
+
+    An unpriced dashboard is a missing figure; a wrongly priced one is a figure
+    the owner has no reason to doubt.
+    """
+    api = _priced_api()
+    coordinator = build_coordinator(hass, api)
+
+    await coordinator.async_refresh()
+
+    assert await _cost_rows(hass, coordinator.cost_statistic_id) == []
+    assert api.bills_asked == 0, "the portal is not even asked when nothing is priced"
+
+
+async def test_choosing_a_customer_type_records_what_the_water_cost(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    api = _priced_api()
+    coordinator = build_coordinator(
+        hass, api, {CONF_CUSTOMER_TYPE: CustomerType.WATER_AND_SEWER.value}
+    )
+
+    await coordinator.async_refresh()
+
+    rows = await _cost_rows(hass, coordinator.cost_statistic_id)
+    assert len(rows) == 6
+    assert rows[-1]["sum"] > 0
+    # Six hours of half a cubic metre each, all inside the opening step.
+    assert rows[-1]["sum"] == pytest.approx(3.0 * 3.8313, abs=0.01)
+
+
+async def test_the_cost_series_sits_beside_the_consumption_one(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """So both can be picked on the Water dashboard without hunting."""
+    coordinator = build_coordinator(hass, _priced_api())
+    assert coordinator.statistic_id.startswith("yvw:water_consumption_")
+    assert coordinator.cost_statistic_id.startswith("yvw:water_cost_")
+    assert coordinator.cost_statistic_id.removeprefix(
+        "yvw:water_cost_"
+    ) == coordinator.statistic_id.removeprefix("yvw:water_consumption_")
+
+
+async def test_water_only_costs_less_than_water_and_sewer(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Which is the whole reason the choice is put to the owner."""
+    both = build_coordinator(
+        hass, _priced_api(), {CONF_CUSTOMER_TYPE: CustomerType.WATER_AND_SEWER.value}
+    )
+    await both.async_refresh()
+    dearer = (await _cost_rows(hass, both.cost_statistic_id))[-1]["sum"]
+
+    only = build_coordinator(
+        hass, _priced_api(), {CONF_CUSTOMER_TYPE: CustomerType.WATER_ONLY.value}
+    )
+    await only.async_refresh()
+    cheaper = (await _cost_rows(hass, only.cost_statistic_id))[-1]["sum"]
+
+    assert cheaper < dearer
+
+
+async def test_a_portal_that_will_not_say_what_it_billed_still_records_the_water(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Costs are a convenience; the readings are the point.
+
+    If the billing page changes shape or the call fails, the poll must still
+    succeed and the consumption must still be recorded.
+    """
+    api = _priced_api()
+    api.billing_periods = []
+    api.next_meter_read = None
+    coordinator = build_coordinator(
+        hass, api, {CONF_CUSTOMER_TYPE: CustomerType.WATER_AND_SEWER.value}
+    )
+
+    await coordinator.async_refresh()
+
+    assert coordinator.last_update_success
+    assert await _cost_rows(hass, coordinator.statistic_id), "the litres are still there"
+    assert await _cost_rows(hass, coordinator.cost_statistic_id) == []

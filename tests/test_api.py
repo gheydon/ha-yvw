@@ -274,3 +274,91 @@ async def test_an_ordinary_hour_is_unaffected(portal_tz) -> None:
     )
 
     assert readings[0].start == datetime(2026, 8, 27, 12, 0, tzinfo=portal_tz)
+
+
+def bill(start: str | None, end: str | None) -> dict:
+    """One bill as the portal's billing page returns it."""
+    return {"invoiceStartDate": start, "invoiceEndDate": end, "billHasUsage": True}
+
+
+def billed(bills: list[dict]) -> dict:
+    return {"billedUsageResponse": {"bills": bills, "totalBills": len(bills)}}
+
+
+async def test_the_billed_periods_come_back_oldest_first(portal_tz) -> None:
+    """Pricing walks them in order, and the portal lists newest first."""
+    client = StubClient(
+        [billed([bill("2026-07-31", "2026-11-03"), bill("2026-05-06", "2026-07-31")])]
+    )
+    api = YvwApi(client, portal_tz)
+
+    periods = await api.async_get_billing_periods("1234567890")
+
+    assert [period.start for period in periods] == [date(2026, 5, 6), date(2026, 7, 31)]
+    assert periods[-1].days == 95, "31 Jul to 3 Nov is the 95 days the portal shows"
+
+
+async def test_a_period_covers_the_days_after_the_opening_read(portal_tz) -> None:
+    """The water counted is what went through between the two reads."""
+    client = StubClient([billed([bill("2026-07-31", "2026-11-03")])])
+    api = YvwApi(client, portal_tz)
+
+    period = (await api.async_get_billing_periods("1234567890"))[0]
+
+    assert not period.covers(date(2026, 7, 31)), "the opening read day belongs to the last bill"
+    assert period.covers(date(2026, 8, 1))
+    assert period.covers(date(2026, 11, 3)), "the closing read day is counted"
+    assert not period.covers(date(2026, 11, 4))
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        ("2026-11-03", date(2026, 11, 3)),
+        ("2026-11-03T00:00:00.000Z", date(2026, 11, 3)),
+        ("3 Nov 2026", date(2026, 11, 3)),
+        ("03/11/2026", date(2026, 11, 3)),
+        (1793664000000, date(2026, 11, 3)),
+    ],
+)
+async def test_a_date_is_read_however_the_portal_writes_it(
+    portal_tz, written: object, expected: date
+) -> None:
+    """Seen as ISO; the rest are cheap insurance against a portal change."""
+    client = StubClient([billed([{"invoiceStartDate": "2026-07-31", "invoiceEndDate": written}])])
+    api = YvwApi(client, portal_tz)
+
+    assert (await api.async_get_billing_periods("1234567890"))[0].end == expected
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        {"billedUsageResponse": {}},
+        {"billedUsageResponse": {"bills": "nothing like a list"}},
+        {"billedUsageResponse": {"bills": [bill(None, None), bill("2026-07-31", None)]}},
+        {"billedUsageResponse": {"bills": [bill("2026-11-03", "2026-07-31")]}},
+        {"billedUsageResponse": {"bills": ["not a bill at all"]}},
+    ],
+)
+async def test_an_unreadable_billing_answer_prices_nothing_rather_than_raising(
+    portal_tz, answer: dict
+) -> None:
+    """Costs are a convenience on top of the readings.
+
+    A poll that fetched the water successfully must not fail because the
+    billing page has changed shape, so anything unrecognisable yields no
+    periods and the hours simply go unpriced.
+    """
+    api = YvwApi(StubClient([answer]), portal_tz)
+
+    assert await api.async_get_billing_periods("1234567890") == []
+
+
+async def test_a_portal_error_while_reading_bills_is_not_fatal(portal_tz) -> None:
+    class Failing(StubClient):
+        async def async_invoke(self, controller, method, argument=None):
+            raise YvwApiError("the portal said no")
+
+    assert await YvwApi(Failing(), portal_tz).async_get_billing_periods("1234567890") == []

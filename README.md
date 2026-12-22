@@ -237,13 +237,48 @@ Use that statistic, not the sensors. The sensors exist to show you the latest
 figures at a glance; the statistic is the complete hourly history. Adding both
 would count the same water twice.
 
-The dashboard will show you water used, not what it cost. Home Assistant only
-offers a price on a source that is an entity, and these readings are long-term
-statistics written straight into the database, so the price fields in the water
-source dialog stay greyed out. Costing them means a second statistic holding the
-cost, which this integration does not write yet — see
-[issue #4](https://github.com/gheydon/ha-yvw/issues/4). The portal's own billing
-figures are not used either way.
+### What the water cost
+
+Home Assistant only offers a price on a source that is an entity, and these
+readings are statistics written straight into the database, so the price fields
+in the water source dialog stay greyed out. The way round it is the dialog's
+other option, **a statistic tracking the total cost**, and the integration can
+write one: pick your customer type under **Configure** and a
+`yvw:water_cost_…` series appears beside the consumption one, ready to select
+there.
+
+Nothing is priced until you choose, and that is deliberate. Yarra Valley Water
+charges customers it also takes sewage from more per kilolitre than water-only
+customers — around a quarter more — so guessing which applies would put a
+confident wrong number on your dashboard. Saying which you are is what turns
+pricing on.
+
+**It will not match your bill exactly, but it is built to try.** Water is sold
+in rising steps, and the steps are not a daily allowance however they are
+written. The pricing handbook sets the first one at "440 litres times the number
+of days in the meter reading period", so a whole quarter's water is pooled
+before it is split across the steps. Charging each day on its own is a different
+and always larger sum: for steady use the two agree within about a percent, but
+for a garden watered hard on a few days of the month the daily reading can
+overstate the bill by a quarter. So each hour is priced against the water its
+own billing period had already used, which is what the portal's bills are for.
+
+Two things follow from that. The period still open has no bill yet, so its
+length is taken from the date the portal expects to read the meter next; when
+the real bill lands and names a different date, the period changes length and
+every hour in it is priced again. And water used before 1 July 2026 is left
+unpriced rather than charged at today's rates, because the rates that applied
+then are not in the table.
+
+Usage charges only. The fixed service charges — water supply, sewerage, the
+trunk service charge — are not water through the meter, and folding an annual
+amount into an hourly series would make both figures meaningless. Neither are
+the Melbourne Water and Parks Victoria charges collected on your bill. So this
+answers "what did the water cost", not "what will the bill be".
+
+Rates come from the 2026-27 pricing handbook and are updated when Yarra Valley
+Water publishes new ones, which it does each 1 July. The portal's own billed
+amounts are never used as figures; only the periods they cover.
 
 ## Sensors
 

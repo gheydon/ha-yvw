@@ -18,12 +18,13 @@ from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import UsageReading, YvwApi
+from .api import BillingPeriod, UsageReading, YvwApi
 from .const import (
     CATCHUP_RETRY,
     CONF_ADAPTIVE_START,
     CONF_CATCHUP_FROM_HOUR,
     CONF_CATCHUP_HOURS,
+    CONF_CUSTOMER_TYPE,
     CONF_KEEPALIVE_MINUTES,
     CONF_METER_SERIAL,
     CONF_PROBE_ENABLED,
@@ -32,6 +33,7 @@ from .const import (
     DEFAULT_ADAPTIVE_START,
     DEFAULT_CATCHUP_FROM_HOUR,
     DEFAULT_CATCHUP_HOURS,
+    DEFAULT_CUSTOMER_TYPE,
     DEFAULT_KEEPALIVE_MINUTES,
     DEFAULT_PROBE_STEP_MINUTES,
     DEFAULT_QUIET_UNDER_LITRES,
@@ -55,10 +57,12 @@ from .const import (
     WATCHDOG_GRACE,
     WATCHDOG_INTERVAL,
 )
+from .cost import async_refresh_cost, cost_statistic_id_for, periods_including_open
 from .exceptions import YvwAuthError, YvwError
 from .probe import ProbeState, ProbeStore
 from .schedule_store import LearnedStart, ScheduleStore, clock
 from .statistics import async_hourly_litres, async_insert_statistics, statistic_id_for
+from .tariff import CustomerType
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -169,6 +173,12 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
         self._cancel_keepalive: Callable[[], None] | None = None
         self._session_started: datetime | None = None
         self._last_contact: datetime | None = None
+        # What the water costs is worked out from the billing periods, which
+        # change once a quarter. Holding them avoids asking the portal for
+        # something that cannot have moved since the last poll.
+        self._billing_periods: list[BillingPeriod] = []
+        self._priced_periods: list[BillingPeriod] = []
+        self._next_meter_read: date | None = None
         self._last_keepalive: datetime | None = None
         self._session_dead = False
         self._expired_at: datetime | None = None
@@ -648,6 +658,10 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
             _LOGGER.debug("Recorded %s new hourly readings for %s", len(added), self.meter_serial)
             self._async_fire_new_readings(added)
 
+        # After the consumption is stored, never before: the cost series is
+        # derived by reading those hours back.
+        await self._async_refresh_cost(readings, added)
+
         data = self._summarise(readings)
         data = replace(data, hours_since_quiet=await self._async_hours_since_quiet(readings))
         # Tied to the hours having just been recorded, not to the day merely
@@ -988,6 +1002,108 @@ class YvwCoordinator(DataUpdateCoordinator[YvwData]):
         return float(
             self.config_entry.options.get(CONF_QUIET_UNDER_LITRES, DEFAULT_QUIET_UNDER_LITRES)
         )
+
+    @property
+    def customer_type(self) -> CustomerType | None:
+        """Return which rates price this address, or None to price nothing.
+
+        None is the default and not a failure: the two residential tariffs are
+        about a quarter apart, so an address whose owner has not said which one
+        applies is better left unpriced than priced wrongly.
+        """
+        chosen = self.config_entry.options.get(CONF_CUSTOMER_TYPE, DEFAULT_CUSTOMER_TYPE)
+        try:
+            return CustomerType(chosen)
+        except ValueError:
+            return None
+
+    async def _async_billing_periods(self) -> list[BillingPeriod]:
+        """Return the meter reading periods, asking the portal only when needed.
+
+        A period is a quarter long, so there is nothing to learn by asking every
+        poll. The portal is asked when nothing is known yet, and again once the
+        day it expected to read the meter has passed, which is when a new bill
+        and a newly opened period become possible.
+        """
+        today = dt_util.now(self._portal_tz).date()
+        stale = (
+            not self._billing_periods
+            or self._next_meter_read is None
+            or today > self._next_meter_read
+        )
+        if stale:
+            self._billing_periods = await self.api.async_get_billing_periods(self.account_id)
+            site = await self.api.async_get_account(self.account_id)
+            self._next_meter_read = site.next_meter_read
+            _LOGGER.debug(
+                "The portal has billed %s periods; the next read is due %s",
+                len(self._billing_periods),
+                self._next_meter_read,
+            )
+        return periods_including_open(self._billing_periods, self._next_meter_read)
+
+    @property
+    def cost_statistic_id(self) -> str:
+        """Return the series the water's cost is recorded in."""
+        return cost_statistic_id_for(self.statistic_id)
+
+    async def _async_refresh_cost(
+        self, readings: list[UsageReading], added: list[UsageReading]
+    ) -> None:
+        """Price the recorded hours, if this address has rates to price them by.
+
+        Two things can make yesterday's figures wrong: new water, and a bill.
+        New water is priced from the hour it arrived. A bill is the more
+        interesting one — it states how long the period really was, which moves
+        the step boundaries, so every hour in that period is priced again.
+        """
+        customer_type = self.customer_type
+        if customer_type is None:
+            return
+
+        try:
+            periods = await self._async_billing_periods()
+        except YvwError as err:
+            _LOGGER.debug("Could not read the billing periods: %s", err)
+            return
+        if not periods:
+            return
+
+        changed = [
+            period
+            for period in periods
+            if period not in self._priced_periods
+        ]
+        self._priced_periods = periods
+
+        starts: list[datetime] = []
+        if changed:
+            starts.append(
+                datetime.combine(
+                    min(period.start for period in changed) + timedelta(days=1),
+                    time.min,
+                    tzinfo=self._portal_tz,
+                ).astimezone(UTC)
+            )
+        if added:
+            starts.append(min(reading.start for reading in added).astimezone(UTC))
+        if not starts:
+            return
+
+        priced = await async_refresh_cost(
+            self.hass,
+            cost_statistic_id=self.cost_statistic_id,
+            consumption_statistic_id=self.statistic_id,
+            address=self.address,
+            currency=self.hass.config.currency,
+            recompute_from=min(starts),
+            in_hand=readings,
+            periods=periods,
+            customer_type=customer_type,
+            portal_tz=self._portal_tz,
+        )
+        if priced:
+            _LOGGER.debug("Priced %s hours of water for %s", priced, self.address)
 
     async def _async_hours_since_quiet(self, readings: list[UsageReading]) -> float | None:
         """Return how long it has been since an hour the water was off.

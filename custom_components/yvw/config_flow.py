@@ -46,6 +46,7 @@ from .const import (
     CONF_CATCHUP_FROM_HOUR,
     CONF_CATCHUP_HOURS,
     CONF_COOKIES,
+    CONF_CUSTOMER_TYPE,
     CONF_KEEPALIVE_MINUTES,
     CONF_METER_SERIAL,
     CONF_PROBE_ENABLED,
@@ -53,9 +54,11 @@ from .const import (
     CONF_QUIET_UNDER_LITRES,
     CONF_SID,
     CONF_SIGNED_IN_AT,
+    CUSTOMER_TYPE_NONE,
     DEFAULT_ADAPTIVE_START,
     DEFAULT_CATCHUP_FROM_HOUR,
     DEFAULT_CATCHUP_HOURS,
+    DEFAULT_CUSTOMER_TYPE,
     DEFAULT_KEEPALIVE_MINUTES,
     DEFAULT_PROBE_STEP_MINUTES,
     DEFAULT_QUIET_UNDER_LITRES,
@@ -384,6 +387,7 @@ class YvwOptionsFlow(OptionsFlow):
                     CONF_CATCHUP_HOURS: int(user_input[CONF_CATCHUP_HOURS]),
                     CONF_ADAPTIVE_START: user_input[CONF_ADAPTIVE_START],
                     CONF_QUIET_UNDER_LITRES: float(user_input[CONF_QUIET_UNDER_LITRES]),
+                    CONF_CUSTOMER_TYPE: user_input[CONF_CUSTOMER_TYPE],
                 }
             )
 
@@ -413,6 +417,22 @@ class YvwOptionsFlow(OptionsFlow):
                     CONF_ADAPTIVE_START,
                     default=options.get(CONF_ADAPTIVE_START, DEFAULT_ADAPTIVE_START),
                 ): bool,
+                vol.Required(
+                    CONF_CUSTOMER_TYPE,
+                    default=options.get(CONF_CUSTOMER_TYPE, DEFAULT_CUSTOMER_TYPE),
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            SelectOptionDict(value=CUSTOMER_TYPE_NONE, label="Do not price it"),
+                            SelectOptionDict(
+                                value="water_and_sewer", label="Water and sewerage"
+                            ),
+                            SelectOptionDict(value="water_only", label="Water only"),
+                        ],
+                        mode=SelectSelectorMode.DROPDOWN,
+                        translation_key="customer_type",
+                    )
+                ),
                 vol.Required(
                     CONF_QUIET_UNDER_LITRES,
                     default=options.get(CONF_QUIET_UNDER_LITRES, DEFAULT_QUIET_UNDER_LITRES),

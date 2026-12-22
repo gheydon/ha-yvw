@@ -28,6 +28,12 @@ METHOD_GET_USAGE = "getDMUsage"
 CONTROLLER_ACCOUNT = "MyAccountGetAccountController"
 METHOD_GET_ACCOUNT = "getAccountForSearch"
 
+# The bills, each carrying the meter reading period it covers. Water is charged
+# in rising steps measured across that whole period rather than per day, so
+# pricing an hour means knowing which period it falls in and how long the
+# period is. The portal's own billing page is what this call serves.
+METHOD_GET_BILLED_USAGE = "getBilledUsage"
+
 # Called directly rather than through the dispatcher; returns the account id
 # currently selected in the portal, which seeds discovery during setup.
 APEX_CACHE_CLASS = "MyAccountPlatformCacheController"
@@ -287,3 +293,12 @@ STEADY_TOLERANCE_FLOOR = 0.5
 # Returns the per-day quiet-hour counts over a window, so a threshold can be
 # chosen against the house's own history instead of guessed and waited out.
 SERVICE_GET_QUIET_HOURS = "get_quiet_hours"
+
+# Which set of rates the address is charged, and whether to price it at all.
+# The default prices nothing: the two residential tariffs differ by about a
+# quarter, so guessing which applies would put a wrong number on the Water
+# dashboard without anyone having been asked. Choosing a customer type is how
+# the cost series is turned on.
+CONF_CUSTOMER_TYPE = "customer_type"
+CUSTOMER_TYPE_NONE = "not_priced"
+DEFAULT_CUSTOMER_TYPE = CUSTOMER_TYPE_NONE
